@@ -202,3 +202,20 @@ def test_clean_photometry_ignores_provenance_length():
     ).clean_photometry()
     assert len(phot) == 1
     assert np.isclose(phot["converted_flux"].iloc[0], ref["converted_flux"].iloc[0])
+
+
+def test_merge_hosts_with_only_names():
+    """
+    Hosts with only a host_name are missing several consecutive merge subkeys
+    (host_ra, host_dec, ...), which must all be dropped from the merge keys
+    """
+    j1 = _base_json([_optical()])
+    j2 = _base_json([_optical()])
+    j1["host"] = [{"host_name": "NGC 1", "reference": ["2099TEST....1A"]}]
+    j2["host"] = [{"host_name": "NGC 1", "reference": ["2099TEST....2B"]}]
+
+    out = Transient(j1) + Transient(j2)
+
+    assert len(out["host"]) == 1
+    assert out["host"][0]["host_name"] == "NGC 1"
+    assert sorted(out["host"][0]["reference"]) == ["2099TEST....1A", "2099TEST....2B"]

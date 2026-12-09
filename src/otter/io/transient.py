@@ -1762,9 +1762,7 @@ class Transient(MutableMapping):
                 merge_subkeys = merged_with_dups.columns.tolist()
                 merge_subkeys.remove("reference")
             else:
-                for k in merge_subkeys:
-                    if k not in merged_with_dups:
-                        merge_subkeys.remove(k)
+                merge_subkeys = [k for k in merge_subkeys if k in merged_with_dups]
 
             merged_with_dups["_row"] = range(len(merged_with_dups))
             grouped = merged_with_dups.astype(str).groupby(merge_subkeys, dropna=False)
