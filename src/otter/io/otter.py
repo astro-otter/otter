@@ -1038,6 +1038,7 @@ class Otter(Database):
                 default_name=name,
                 alias=[dict(value=name, reference=[tde.coord_bibcode[0]])],
             )
+            _add_provenance(json["name"]["alias"][0], tde, "name_provenance")
 
             # coordinates
             json["coordinate"] = [
@@ -1050,6 +1051,7 @@ class Otter(Database):
                     coordinate_type="equatorial",
                 )
             ]
+            _add_provenance(json["coordinate"][0], tde, "coord_provenance")
 
             ### distance info
             json["distance"] = []
@@ -1064,6 +1066,7 @@ class Otter(Database):
                         distance_type="redshift",
                     )
                 )
+                _add_provenance(json["distance"][-1], tde, "redshift_provenance")
 
             # luminosity distance
             if "luminosity_distance" in tde and not np.any(
@@ -1078,6 +1081,9 @@ class Otter(Database):
                         distance_type="luminosity",
                     )
                 )
+                _add_provenance(
+                    json["distance"][-1], tde, "luminosity_distance_provenance"
+                )
 
             # comoving distance
             if "comoving_distance" in tde and not np.any(
@@ -1091,6 +1097,9 @@ class Otter(Database):
                         computed=False,
                         distance_type="comoving",
                     )
+                )
+                _add_provenance(
+                    json["distance"][-1], tde, "comoving_distance_provenance"
                 )
 
             # remove the distance list if it is empty still
@@ -1112,6 +1121,9 @@ class Otter(Database):
                         )
                     ]
                 )
+                _add_provenance(
+                    json["classification"]["value"][0], tde, "classification_provenance"
+                )
 
             # discovery date
             # print(tde)
@@ -1125,6 +1137,9 @@ class Otter(Database):
                         date_type="discovery",
                     )
                 ]
+                _add_provenance(
+                    json["date_reference"][0], tde, "discovery_date_provenance"
+                )
 
             # host information
             if "host_ref" in tde and not np.any(pd.isna(tde.host_ref)):
@@ -1139,6 +1154,7 @@ class Otter(Database):
 
                 if not pd.isna(tde.host_redshift.tolist()[0]):
                     host_info["host_z"] = tde.host_redshift.tolist()[0]
+                _add_provenance(host_info, tde, "host_provenance")
 
                 if "host" in json:
                     json["host"].append(host_info)
@@ -1348,6 +1364,16 @@ class Otter(Database):
                             p[c] = p[c].fillna("null")
                             json_phot[c] = p[c].tolist()
                             json_phot[bool_v_key] = [v != "null" for v in json_phot[c]]
+
+                        # an explicit corr_* column overrides the flag implied by
+                        # val_*; empty cells mean we don't know ("null")
+                        if bool_v_key in p:
+                            json_phot[bool_v_key] = [
+                                _parse_flag(v) for v in p[bool_v_key]
+                            ]
+
+                    # dataset-level provenance, the union over the rows
+                    _add_provenance(json_phot, p, "provenance")
 
                     # deal with the xray model
                     if "xray_model_name" not in p and obstype == "xray":
@@ -1613,3 +1639,56 @@ class Otter(Database):
         db.save(all_jsons)
         db.generate_summary_table(save=True)
         return db
+
+
+def _parse_provenance(val) -> list | None:
+    """
+    Parse a provenance cell from a from_csvs input file. The cell holds a JSON
+    list of provenance entries (or a single entry); empty cells give None.
+    """
+    if not isinstance(val, str):
+        if val is None or pd.isna(val):
+            return None
+        raise ValueError(f"Provenance must be a JSON string, not {val!r}")
+    if val.strip() == "":
+        return None
+    out = json.loads(val)
+    if isinstance(out, dict):
+        out = [out]
+    if not isinstance(out, list) or not all(isinstance(x, dict) for x in out):
+        raise ValueError(f"Provenance must be a JSON list of objects, not {val!r}")
+    return out
+
+
+def _add_provenance(entry: dict, df: pd.DataFrame, col: str) -> None:
+    """
+    Add the union of the provenance in df[col] to entry, if there is any
+    """
+    if col not in df:
+        return
+    prov = []
+    for val in df[col]:
+        for p in _parse_provenance(val) or []:
+            if p not in prov:
+                prov.append(p)
+    if len(prov) > 0:
+        entry["provenance"] = prov
+
+
+def _parse_flag(val) -> bool | str:
+    """
+    Parse a corr_* cell from a from_csvs input file into True, False, or "null"
+    (unknown)
+    """
+    if isinstance(val, (bool, np.bool_)):
+        return bool(val)
+    if val is None or (not isinstance(val, str) and pd.isna(val)):
+        return "null"
+    sval = str(val).strip().lower()
+    if sval in ("true", "1", "1.0", "yes"):
+        return True
+    if sval in ("false", "0", "0.0", "no"):
+        return False
+    if sval in ("", "null", "none", "nan", "unknown"):
+        return "null"
+    raise ValueError(f"Can not interpret {val!r} as a correction flag!")
