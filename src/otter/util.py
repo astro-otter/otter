@@ -691,7 +691,7 @@ coordinate_schema = {
 """
 Subschema to describe the possible attributes for the coordinate dictionary
 """
-
+# COSMOLOGY = Planck18
 
 distance_schema = {
     "value": None,

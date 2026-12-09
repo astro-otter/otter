@@ -365,7 +365,9 @@ class Transient(MutableMapping):
                 astropy Quantity of the luminosity distance in Mpc, or None if there is
                 not a redshift.
             """
-
+            if "distance" not in self:
+                return None
+            
             z = self.get_redshift()
             if z is None:
                 return None
@@ -484,7 +486,6 @@ class Transient(MutableMapping):
         epoch_tol: float = 1.0,
         min_points: int = 3,
         min_filters: int = 3,
-        # max_bluest_wave: float | None = 5000.0,
         date_range: tuple | None = None,
         phot_kwargs: dict | None = None,
         **fit_kwargs,) -> pd.DataFrame:
@@ -500,8 +501,6 @@ class Transient(MutableMapping):
             epoch_tol (float): max gap (days) between points in the same epoch
             min_points (int): minimum number of points needed to fit an epoch
             min_filters (int): minimum number of distinct filters needed
-            max_bluest_wave (float): only fit epochs whose bluest point
-                (observed frame, Angstrom) is at or below this. None disables.
             date_range (tuple): (min, max) MJD to fit
             phot_kwargs (dict): overrides for clean_photometry
             **fit_kwargs: passed to otter blackbody.fit_blackbody (e.g. p0, bounds)
@@ -527,8 +526,13 @@ class Transient(MutableMapping):
         phot = self.clean_photometry(**phot_kwargs)
         phot = phot[~phot.upperlimit.astype(bool)]
 
+        d_l = self.get_luminosity_distance(cosmology=cosmology)
+        if d_l is None:
+            raise OtterLimitationError(
+                f"{self.default_name} has no redshift, so a blackbody can not be fit!"
+            )
+
         z = self.get_redshift() if "distance" in self else None
-        d_l = self.get_luminosity_distance(use_stored=True)
 
         if z is None and d_l is None:
             raise OtterLimitationError(
@@ -539,8 +543,7 @@ class Transient(MutableMapping):
         return fit_blackbody_epochs(
             phot,
             z=z if z is not None else 0.0,
-            cosmology=cosmology,
-            d_l=d_l,
+            d_l=d_l.to(u.cm).value,
             epoch_tol=epoch_tol,
             min_points=min_points,
             min_filters=min_filters,

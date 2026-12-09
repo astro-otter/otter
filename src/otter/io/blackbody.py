@@ -53,8 +53,7 @@ def fit_blackbody_curvefit(
     flam,
     flam_err,
     z,
-    cosmology=None,
-    d_l=None,
+    d_l,
     p0=(1.0, 1.0),
     bounds=(0, np.inf),
     maxfev=10000,
@@ -69,7 +68,6 @@ def fit_blackbody_curvefit(
             finite and positive, the fit is unweighted.
         z (float): redshift. Used for the rest-frame shift and, unless d_l is
             given, to compute the luminosity distance.
-        cosmology (astropy.cosmology.Cosmology): cosmology for the distance,
             defaults to Planck18
         d_l (float | astropy Quantity | None): optional override of the
             luminosity distance (cm if a float), e.g. a measured distance for a
@@ -80,7 +78,6 @@ def fit_blackbody_curvefit(
         dict with T, T_err (K), R, R_err (cm), L, L_err (erg/s),
         chi2, dof, n_points, popt and pcov (in scaled units)
     """
-    d_l = _resolve_distance(z, d_l, cosmology)
 
     wave = np.asarray(wave, dtype=float)
     flam = np.asarray(flam, dtype=float)
@@ -159,12 +156,10 @@ def group_epochs(dates, tol=1.0):
 def fit_blackbody_epochs(
     phot,
     z,
-    cosmology=None,
-    d_l=None,
+    d_l,
     epoch_tol=1.0,
     min_points=3,
     min_filters=3,
-    # max_bluest_wave=5000.0,
     date_range=None,
     wave_col="converted_wave",
     flux_col="converted_flux",
@@ -182,7 +177,6 @@ def fit_blackbody_epochs(
     Args:
         phot (DataFrame): photometry, detections only
         z (float): redshift; the luminosity distance is computed from it
-        cosmology: cosmology for the distance, defaults to Planck18
         d_l: optional luminosity distance override (see fit_blackbody)
         epoch_tol (float): max gap in days between points in one epoch
         min_points (int): minimum number of points to attempt a fit
@@ -242,8 +236,7 @@ def plot_epoch_fit(
     phot_epoch,
     fit,
     z,
-    cosmology=None,
-    d_l=None,
+    d_l,
     ax=None,
     wave_col="converted_wave",
     flux_col="converted_flux",
@@ -256,7 +249,6 @@ def plot_epoch_fit(
     """
     import matplotlib.pyplot as plt
 
-    d_l = _resolve_distance(z, d_l, cosmology)
     if ax is None:
         _, ax = plt.subplots()
 
