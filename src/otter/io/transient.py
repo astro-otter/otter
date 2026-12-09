@@ -612,7 +612,8 @@ class Transient(MutableMapping):
         for item in self["photometry"]:
             max_len = 0
             for key, val in item.items():
-                if isinstance(val, list) and key != "reference":
+                # reference and provenance are dataset-level, not per-row
+                if isinstance(val, list) and key not in ("reference", "provenance"):
                     max_len = max(max_len, len(val))
 
             for key, val in item.items():

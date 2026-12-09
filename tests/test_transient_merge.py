@@ -4,6 +4,8 @@ Tests for merging photometry when two Transient objects are added together
 
 from copy import deepcopy
 
+import numpy as np
+
 from otter import Transient
 
 
@@ -189,3 +191,14 @@ def test_merge_without_provenance_adds_no_provenance_key():
     out = _merge([_optical()], [_optical(raw=(19.0,), date=(60005.0,))])
     assert "provenance" not in out["photometry"][0]
     assert "provenance" not in out["coordinate"][0]
+
+
+def test_clean_photometry_ignores_provenance_length():
+    p = _optical(raw=(18.0,), date=(60000.0,))
+    p["provenance"] = [_prov("raw", "Table 1"), _prov("date", "Table 1")]
+    phot = Transient(_base_json([p])).clean_photometry()
+    ref = Transient(
+        _base_json([_optical(raw=(18.0,), date=(60000.0,))])
+    ).clean_photometry()
+    assert len(phot) == 1
+    assert np.isclose(phot["converted_flux"].iloc[0], ref["converted_flux"].iloc[0])
