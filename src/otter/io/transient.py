@@ -7,6 +7,7 @@ from __future__ import annotations
 import warnings
 from copy import deepcopy
 import re
+import json
 import functools
 from collections.abc import MutableMapping
 from typing import Callable
@@ -1575,43 +1576,25 @@ class Transient(MutableMapping):
     def _merge_photometry(t1, t2, out):  # noqa: N805
         """
         Combine photometry sources
+
+        A dataset in t2 is merged row-by-row into the dataset in t1 that has the
+        same reference, obs_type, and telescope. Rows that are already present are
+        not duplicated. Datasets without a match are appended.
         """
 
         key = "photometry"
 
         out[key] = deepcopy(t1[key])
-        refs = []  # np.array([d["reference"] for d in out[key]])
-        # merge_dups = lambda val: np.sum(val) if np.any(val.isna()) else val.iloc[0]
-        for val in out[key]:
-            if isinstance(val, list):
-                refs += val
-            elif isinstance(val, np.ndarray):
-                refs += list(val)
-            else:
-                refs.append(val)
+        keys = [_phot_dataset_key(ds) for ds in out[key]]
 
         for val in t2[key]:
-            # first check if t2's reference is in out
-            if val["reference"] not in refs:
-                # it's not here so we can just append the new photometry!
-                out[key].append(val)
+            k = _phot_dataset_key(val)
+            if k not in keys:
+                out[key].append(deepcopy(val))
+                keys.append(k)
             else:
-                # we need to merge it with other photometry
-                i1 = np.where(val["reference"] == refs)[0][0]
-                df1 = pd.DataFrame(out[key][i1])
-                df2 = pd.DataFrame(val)
-
-                # only substitute in values that are nan in df1 or new
-                # the combined keys of the two
-                mergeon = list(set(df1.keys()) & set(df2.keys()))
-                df = df1.merge(df2, on=mergeon, how="outer")
-                # convert to a dictionary
-                newdict = df.reset_index().to_dict(orient="list")
-                del newdict["index"]
-
-                newdict["reference"] = newdict["reference"][0]
-
-                out[key][i1] = newdict  # replace the dictionary at i1 with the new dict
+                i1 = keys.index(k)
+                out[key][i1] = _merge_phot_datasets(out[key][i1], val)
 
     def _merge_class(t1, t2, out):  # noqa: N805
         """
@@ -1807,6 +1790,122 @@ class Transient(MutableMapping):
             outdict_cleaned = [{**x[i]} for i, x in outdict.stack().groupby(level=0)]
 
             out[key] = outdict_cleaned
+
+
+def _as_tuple(v):
+    """
+    Normalize a scalar-or-list dataset value into a sorted tuple of unique values
+    """
+    if v is None:
+        return ()
+    if not isinstance(v, (list, tuple, np.ndarray)):
+        v = [v]
+    return tuple(sorted({str(x) for x in v if x is not None}))
+
+
+def _phot_dataset_key(ds):
+    """
+    The key used to decide if two photometry datasets describe the same data
+    """
+    return (
+        _as_tuple(ds.get("reference")),
+        _as_tuple(ds.get("obs_type")),
+        _as_tuple(ds.get("telescope")),
+    )
+
+
+def _is_row_field(v, n):
+    if isinstance(v, (list, np.ndarray)):
+        return len(v) == n
+    if isinstance(v, dict):
+        return len(v) > 0 and all(
+            isinstance(x, (list, np.ndarray)) and len(x) == n for x in v.values()
+        )
+    return False
+
+
+def _merge_phot_datasets(ds1, ds2):
+    """
+    Merge two photometry datasets row-by-row, keeping rows in ds1 order and then
+    appending rows from ds2 that are not already in ds1.
+
+    Dataset-level fields (e.g. a scalar raw_units) that agree stay scalar; ones
+    that disagree are expanded into per-row lists. "provenance" is combined
+    as the union of both datasets' provenance entries.
+    """
+
+    n1, n2 = len(ds1["raw"]), len(ds2["raw"])
+    special = {"reference", "provenance"}
+    allkeys = [k for k in dict.fromkeys(list(ds1) + list(ds2)) if k not in special]
+
+    scalar, perrow = {}, []
+    for k in allkeys:
+        v1, v2 = ds1.get(k), ds2.get(k)
+        if not _is_row_field(v1, n1) and not _is_row_field(v2, n2) and v1 == v2:
+            scalar[k] = deepcopy(v1)
+        else:
+            perrow.append(k)
+
+    def _rows(ds, n):
+        rows = []
+        for i in range(n):
+            row = {}
+            for k in perrow:
+                v = ds.get(k)
+                if isinstance(v, dict) and _is_row_field(v, n):
+                    row[k] = {sk: sv[i] for sk, sv in v.items()}
+                elif _is_row_field(v, n):
+                    row[k] = v[i]
+                else:
+                    row[k] = deepcopy(v)
+            rows.append(row)
+        return rows
+
+    def _hash(row):
+        return json.dumps(row, sort_keys=True, default=str)
+
+    rows = _rows(ds1, n1)
+    seen = {_hash(r) for r in rows}
+    for r in _rows(ds2, n2):
+        h = _hash(r)
+        if h not in seen:
+            rows.append(r)
+            seen.add(h)
+
+    merged = {"reference": deepcopy(ds1["reference"])}
+    for k in allkeys:
+        if k in scalar:
+            if scalar[k] is not None or k in ds1:
+                merged[k] = scalar[k]
+            continue
+        vals = [r[k] for r in rows]
+        if any(isinstance(v, dict) for v in vals):
+            subkeys = dict.fromkeys(sk for v in vals if v for sk in v)
+            merged[k] = {sk: [(v or {}).get(sk) for v in vals] for sk in subkeys}
+        else:
+            merged[k] = vals
+
+    prov = _merge_provenance(ds1.get("provenance"), ds2.get("provenance"))
+    if prov is not None:
+        merged["provenance"] = prov
+
+    return merged
+
+
+def _merge_provenance(p1, p2):
+    """
+    Union two provenance lists, dropping exact duplicates and keeping order
+    """
+
+    if p1 is None and p2 is None:
+        return None
+    out, seen = [], set()
+    for entry in (p1 or []) + (p2 or []):
+        h = json.dumps(entry, sort_keys=True, default=str)
+        if h not in seen:
+            out.append(deepcopy(entry))
+            seen.add(h)
+    return out
 
 
 def _fuzzy_class_root(s):
