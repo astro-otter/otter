@@ -264,6 +264,8 @@ class PhotometrySchema(BaseModel):
                 "If you provide date_min or date_max you must provide the other!"
             )
 
+        return self
+
     @model_validator(mode="after")
     def _ensure_xray_model(self):
         """
@@ -348,3 +350,5 @@ class OtterSchema(BaseModel):
     def _verify_filter_alias(self):
         if self.photometry is not None and self.filter_alias is None:
             raise ValueError("filter_alias is needed if photometry is given!")
+
+        return self

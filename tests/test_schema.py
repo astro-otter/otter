@@ -227,3 +227,34 @@ def test_provenance_validator():
     assert ps.provenance[0].source == "Table 1"
     with pytest.raises(ValidationError):
         PhotometrySchema(**phot, provenance=[dict(field="raw", status="direct")])
+
+
+def test_model_validators_return_the_model():
+    """
+    model_validate should return the validated model (not None) without warnings
+    """
+    import warnings
+
+    phot = dict(
+        reference="foo",
+        raw=[1.0],
+        raw_units="mag(AB)",
+        filter_key="r",
+        obs_type="uvoir",
+        date=[1.0],
+        date_format="MJD",
+    )
+    otter_json = dict(
+        name=dict(default_name="foo", alias=[dict(value="foo", reference="foo")]),
+        coordinate=[
+            dict(reference="foo", ra=1, dec=1, ra_units="deg", dec_units="deg")
+        ],
+        reference_alias=[dict(name="foo", human_readable_name="Foo")],
+        photometry=[phot],
+        filter_alias=[dict(filter_key="r", filter_name="r")],
+    )
+
+    with warnings.catch_warnings():
+        warnings.simplefilter("error")
+        assert isinstance(PhotometrySchema.model_validate(phot), PhotometrySchema)
+        assert isinstance(OtterSchema.model_validate(otter_json), OtterSchema)
