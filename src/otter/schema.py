@@ -3,7 +3,7 @@ Pydantic Schema Model of our JSON schema
 """
 
 from pydantic import BaseModel, model_validator, field_validator
-from typing import Optional, Union, List
+from typing import Optional, Union, List, Literal
 
 
 class VersionSchema(BaseModel):
@@ -11,9 +11,39 @@ class VersionSchema(BaseModel):
     comment: str = None
 
 
+class ProvenanceSchema(BaseModel):
+    """
+    Where one field of the enclosing entry came from.
+
+    status is one of:
+      - "direct": copied as-is from the paper (a table, the text, a data file)
+      - "derived": computed from values in the paper (e.g. days since discovery
+        converted to MJD); `method` must describe the computation
+      - "inferred": interpreted from the paper text (e.g. "the photometry is host
+        subtracted"); `quote` must give the supporting text verbatim
+    """
+
+    field: str
+    status: Literal["direct", "derived", "inferred"]
+    source: str
+    quote: Optional[str] = None
+    location: Optional[str] = None
+    method: Optional[str] = None
+    extractor: Optional[str] = None
+
+    @model_validator(mode="after")
+    def _has_support(self):
+        if self.status == "inferred" and not self.quote:
+            raise ValueError("An inferred value needs a verbatim quote!")
+        if self.status == "derived" and not self.method:
+            raise ValueError("A derived value needs a method!")
+        return self
+
+
 class _AliasSchema(BaseModel):
     value: str
     reference: Union[str, List[str]]
+    provenance: Optional[List[ProvenanceSchema]] = None
 
 
 class _XrayModelSchema(BaseModel):
@@ -77,6 +107,7 @@ class CoordinateSchema(BaseModel):
     coord_type: str = None
     computed: bool = False
     default: bool = False
+    provenance: Optional[List[ProvenanceSchema]] = None
 
     @model_validator(mode="after")
     def _has_coordinate(self):
@@ -118,6 +149,7 @@ class DistanceSchema(BaseModel):
     computed: bool = False
     uuid: str = None
     default: bool = False
+    provenance: Optional[List[ProvenanceSchema]] = None
 
     @model_validator(mode="after")
     def _has_units(self):
@@ -133,6 +165,7 @@ class ClassificationSchema(BaseModel):
     reference: Union[str, List[str]]
     default: bool = False
     class_type: str = None
+    provenance: Optional[List[ProvenanceSchema]] = None
 
 
 class ClassificationDictSchema(BaseModel):
@@ -152,6 +185,7 @@ class DateSchema(BaseModel):
     date_type: str
     reference: Union[str, List[str]]
     computed: bool = None
+    provenance: Optional[List[ProvenanceSchema]] = None
 
 
 class PhotometrySchema(BaseModel):
@@ -200,6 +234,7 @@ class PhotometrySchema(BaseModel):
     xray_model: Optional[Union[List[_XrayModelSchema], List[None]]] = None
     raw_err_detail: Optional[_ErrDetailSchema] = None
     value_err_detail: Optional[_ErrDetailSchema] = None
+    provenance: Optional[List[ProvenanceSchema]] = None
 
     @field_validator(
         "raw_units",
@@ -269,6 +304,7 @@ class HostSchema(BaseModel):
     host_z: Optional[Union[str, int, float]] = None
     host_type: Optional[str] = None
     host_name: Optional[str] = None
+    provenance: Optional[List[ProvenanceSchema]] = None
 
     @model_validator(mode="after")
     def _has_coordinate_or_name(self):

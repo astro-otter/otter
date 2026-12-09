@@ -1538,6 +1538,17 @@ class Transient(MutableMapping):
         line1 = [{"value": k, "reference": t1map[k]} for k in int1]
         line2 = [{"value": k, "reference": t2map[k]} for k in int2]
         bothlines = [{"value": k, "reference": t1map[k] + t2map[k]} for k in inboth]
+
+        # carry over any provenance on the aliases
+        t1prov = {v["value"]: v.get("provenance") for v in t1[key]["alias"]}
+        t2prov = {v["value"]: v.get("provenance") for v in t2[key]["alias"]}
+        for line in line1 + line2 + bothlines:
+            prov = _merge_provenance(
+                t1prov.get(line["value"]), t2prov.get(line["value"])
+            )
+            if prov is not None:
+                line["provenance"] = prov
+
         out[key]["alias"] = line2 + line1 + bothlines
 
     def _merge_filter_alias(t1, t2, out):  # noqa: N805
@@ -1625,6 +1636,12 @@ class Transient(MutableMapping):
                     np.unique(out[key][subkey][i]["reference"] + item["reference"])
                 )
                 out[key][subkey][i]["reference"] = newdata
+
+                prov = _merge_provenance(
+                    out[key][subkey][i].get("provenance"), item.get("provenance")
+                )
+                if prov is not None:
+                    out[key][subkey][i]["provenance"] = prov
 
             else:
                 out[key][subkey].append(item)
@@ -1735,6 +1752,11 @@ class Transient(MutableMapping):
             # that we deem to be duplicates. This solution to do this quickly is from
             # https://stackoverflow.com/questions/36271413/ \
             # pandas-merge-nearly-duplicate-rows-based-on-column-value
+            # provenance is combined across duplicates, not used to find them
+            prov = None
+            if "provenance" in merged_with_dups:
+                prov = merged_with_dups.pop("provenance").tolist()
+
             if merge_subkeys is None:
                 merge_subkeys = merged_with_dups.columns.tolist()
                 merge_subkeys.remove("reference")
@@ -1743,12 +1765,15 @@ class Transient(MutableMapping):
                     if k not in merged_with_dups:
                         merge_subkeys.remove(k)
 
-            merged = (
-                merged_with_dups.astype(str)
-                .groupby(merge_subkeys, dropna=False)["reference"]
-                .apply(lambda x: x.sum())
-                .reset_index()
-            )
+            merged_with_dups["_row"] = range(len(merged_with_dups))
+            grouped = merged_with_dups.astype(str).groupby(merge_subkeys, dropna=False)
+            merged = grouped["reference"].apply(lambda x: x.sum()).reset_index()
+
+            if prov is not None:
+                rows = grouped["_row"].apply(list).tolist()
+                merged["provenance"] = [
+                    _merge_provenance_many([prov[int(i)] for i in r]) for r in rows
+                ]
 
             # then we have to turn the merged reference strings into a string list
             merged["reference"] = merged.reference.str.replace("][", ",")
@@ -1890,6 +1915,17 @@ def _merge_phot_datasets(ds1, ds2):
         merged["provenance"] = prov
 
     return merged
+
+
+def _merge_provenance_many(provs):
+    """
+    Union a list of provenance lists (entries may be missing/NaN); NaN if all empty
+    """
+    out = None
+    for p in provs:
+        if isinstance(p, list):
+            out = _merge_provenance(out, p)
+    return out if out is not None else np.nan
 
 
 def _merge_provenance(p1, p2):

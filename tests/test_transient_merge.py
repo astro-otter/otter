@@ -127,3 +127,65 @@ def test_merge_does_not_mutate_inputs():
     _ = t1 + t2
     assert t1["photometry"] == p1
     assert t2["photometry"] == p2
+
+
+def _prov(field, source, status="direct", **kw):
+    return dict(field=field, status=status, source=source, **kw)
+
+
+def test_merge_keeps_photometry_provenance():
+    p1 = _optical()
+    p1["provenance"] = [_prov("raw", "Table 1")]
+    p2 = _optical(raw=(19.0,), date=(60005.0,))
+    p2["provenance"] = [
+        _prov("raw", "Table 1"),
+        _prov("corr_host", "Sec 2", status="inferred", quote="host subtracted"),
+    ]
+    out = _merge([p1], [p2])
+    assert len(out["photometry"]) == 1
+    assert out["photometry"][0]["provenance"] == p2["provenance"]
+
+
+def test_merge_keeps_coordinate_alias_and_class_provenance():
+    from otter.schema import OtterSchema
+
+    j1 = _base_json([_optical()])
+    j2 = _base_json([_optical()])
+
+    j1["coordinate"][0]["provenance"] = [_prov("ra", "Table 1")]
+    j2["coordinate"][0]["reference"] = ["2099TEST....2B"]
+    j2["coordinate"][0]["provenance"] = [_prov("ra", "Sec 2.1")]
+
+    j1["name"]["alias"][0]["provenance"] = [_prov("value", "Title")]
+    j2["name"]["alias"][0]["reference"] = ["2099TEST....2B"]
+    j2["name"]["alias"][0]["provenance"] = [_prov("value", "Abstract")]
+
+    cls = {"object_class": "TDE", "confidence": 1, "reference": "2099TEST....1A"}
+    j1["classification"] = {"value": [dict(cls, provenance=[_prov("x", "A")])]}
+    j2["classification"] = {
+        "value": [dict(cls, reference="2099TEST....2B", provenance=[_prov("x", "B")])]
+    }
+
+    out = Transient(j1) + Transient(j2)
+
+    assert len(out["coordinate"]) == 1
+    assert [p["source"] for p in out["coordinate"][0]["provenance"]] == [
+        "Table 1",
+        "Sec 2.1",
+    ]
+    assert [p["source"] for p in out["name"]["alias"][0]["provenance"]] == [
+        "Title",
+        "Abstract",
+    ]
+    assert [p["source"] for p in out["classification"]["value"][0]["provenance"]] == [
+        "A",
+        "B",
+    ]
+
+    OtterSchema.model_validate(dict(out))
+
+
+def test_merge_without_provenance_adds_no_provenance_key():
+    out = _merge([_optical()], [_optical(raw=(19.0,), date=(60005.0,))])
+    assert "provenance" not in out["photometry"][0]
+    assert "provenance" not in out["coordinate"][0]
