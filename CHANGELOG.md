@@ -2,6 +2,76 @@
 
 <!-- version list -->
 
+## v1.6.0 (2026-12-09)
+
+### Bug Fixes
+
+- Add restriction to numpy version for older python versions
+  ([#73](https://github.com/astro-otter/otter/pull/73),
+  [`6ccdbad`](https://github.com/astro-otter/otter/commit/6ccdbad295a44afc96bd957c51763c1fbb05e390))
+
+- Don't count dataset-level provenance as photometry rows
+  ([#73](https://github.com/astro-otter/otter/pull/73),
+  [`6ccdbad`](https://github.com/astro-otter/otter/commit/6ccdbad295a44afc96bd957c51763c1fbb05e390))
+
+- Don't remove merge subkeys while iterating over them
+  ([#73](https://github.com/astro-otter/otter/pull/73),
+  [`6ccdbad`](https://github.com/astro-otter/otter/commit/6ccdbad295a44afc96bd957c51763c1fbb05e390))
+
+- Improved logging when merging with local datasets
+  ([#73](https://github.com/astro-otter/otter/pull/73),
+  [`6ccdbad`](https://github.com/astro-otter/otter/commit/6ccdbad295a44afc96bd957c51763c1fbb05e390))
+
+- Make the ads bibcode search more robust to e.g., arxiv identifiers
+  ([#73](https://github.com/astro-otter/otter/pull/73),
+  [`6ccdbad`](https://github.com/astro-otter/otter/commit/6ccdbad295a44afc96bd957c51763c1fbb05e390))
+
+- Merge photometry row-by-row for matching reference/obs_type/telescope
+  ([#73](https://github.com/astro-otter/otter/pull/73),
+  [`6ccdbad`](https://github.com/astro-otter/otter/commit/6ccdbad295a44afc96bd957c51763c1fbb05e390))
+
+- Protect from a missing corr_av column ([#73](https://github.com/astro-otter/otter/pull/73),
+  [`6ccdbad`](https://github.com/astro-otter/otter/commit/6ccdbad295a44afc96bd957c51763c1fbb05e390))
+
+- Return the model from PhotometrySchema and OtterSchema validators
+  ([#73](https://github.com/astro-otter/otter/pull/73),
+  [`6ccdbad`](https://github.com/astro-otter/otter/commit/6ccdbad295a44afc96bd957c51763c1fbb05e390))
+
+- Send the declination, not the RA, to the ATLAS forced photometry API
+  ([#73](https://github.com/astro-otter/otter/pull/73),
+  [`6ccdbad`](https://github.com/astro-otter/otter/commit/6ccdbad295a44afc96bd957c51763c1fbb05e390))
+
+- Skip dustmaps when OSError ([#73](https://github.com/astro-otter/otter/pull/73),
+  [`6ccdbad`](https://github.com/astro-otter/otter/commit/6ccdbad295a44afc96bd957c51763c1fbb05e390))
+
+- Soften pandas dependency issue ([#73](https://github.com/astro-otter/otter/pull/73),
+  [`6ccdbad`](https://github.com/astro-otter/otter/commit/6ccdbad295a44afc96bd957c51763c1fbb05e390))
+
+- Some bugs in from_csvs ([#73](https://github.com/astro-otter/otter/pull/73),
+  [`6ccdbad`](https://github.com/astro-otter/otter/commit/6ccdbad295a44afc96bd957c51763c1fbb05e390))
+
+- Update documentation and API examples ([#73](https://github.com/astro-otter/otter/pull/73),
+  [`6ccdbad`](https://github.com/astro-otter/otter/commit/6ccdbad295a44afc96bd957c51763c1fbb05e390))
+
+- Workflow file for automated testing ([#73](https://github.com/astro-otter/otter/pull/73),
+  [`6ccdbad`](https://github.com/astro-otter/otter/commit/6ccdbad295a44afc96bd957c51763c1fbb05e390))
+
+### Documentation
+
+- Describe the provenance field ([#73](https://github.com/astro-otter/otter/pull/73),
+  [`6ccdbad`](https://github.com/astro-otter/otter/commit/6ccdbad295a44afc96bd957c51763c1fbb05e390))
+
+### Features
+
+- Add optional per-entry provenance to the schema
+  ([#73](https://github.com/astro-otter/otter/pull/73),
+  [`6ccdbad`](https://github.com/astro-otter/otter/commit/6ccdbad295a44afc96bd957c51763c1fbb05e390))
+
+- Read corr_* flags and provenance in from_csvs
+  ([#73](https://github.com/astro-otter/otter/pull/73),
+  [`6ccdbad`](https://github.com/astro-otter/otter/commit/6ccdbad295a44afc96bd957c51763c1fbb05e390))
+
+
 ## v1.5.2 (2026-11-15)
 
 ### Bug Fixes
