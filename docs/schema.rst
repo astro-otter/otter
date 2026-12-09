@@ -71,6 +71,22 @@ _flux                The flux value in some _unconverted_ format. The is prepend
 OTTER Data Schema
 -----------------
 
+Provenance
+^^^^^^^^^^
+Any entry that has a ``reference`` (photometry datasets, coordinates, distances,
+date references, classification values, hosts, and name aliases) may also have an
+optional ``provenance`` list describing where each of its fields came from in that
+reference. Each item gives the ``field`` it describes, a ``status`` of ``direct``
+(copied as-is), ``derived`` (computed from values in the paper; ``method`` is
+required), or ``inferred`` (interpreted from the paper text; a verbatim ``quote`` is
+required), and the ``source`` location in the paper. Provenance is required for data
+added by the automated ingestion pipeline and optional for hand-curated data. With
+``Otter.from_csvs`` it can be given as JSON in a ``provenance`` photometry column or
+in ``<field>_provenance`` metadata columns (e.g. ``coord_provenance``,
+``redshift_provenance``). Merging two transients combines their provenance lists.
+
+.. autopydantic_model:: otter.schema.ProvenanceSchema
+
 .. autopydantic_model:: otter.schema.OtterSchema
 
 .. autopydantic_model:: otter.schema.VersionSchema

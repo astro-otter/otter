@@ -261,3 +261,87 @@ def test_from_csvs(fake_ads):
     db = Otter.from_csvs(metafile=metapath, photfile=photpath, local_outpath=outpath)
 
     assert isinstance(db, Otter)
+
+
+def test_from_csvs_corr_flags_and_provenance(fake_ads, tmp_path):
+    """
+    from_csvs reads explicit corr_* columns and per-entry provenance columns
+    """
+    import json as _json
+    from otter.schema import OtterSchema
+
+    coord_prov = _json.dumps([{"field": "ra", "status": "direct", "source": "Table 1"}])
+    z_prov = _json.dumps(
+        {
+            "field": "value",
+            "status": "inferred",
+            "source": "arXiv tex",
+            "quote": "at a redshift of z = 0.05",
+            "location": "Sec. 1",
+        }
+    )
+    host_prov = _json.dumps(
+        [
+            {
+                "field": "corr_host",
+                "status": "inferred",
+                "source": "arXiv tex",
+                "quote": "All photometry is host subtracted.",
+            }
+        ]
+    )
+    raw_prov = _json.dumps([{"field": "raw", "status": "direct", "source": "Table 2"}])
+
+    meta = pd.DataFrame(
+        dict(
+            name=["AT2099abc"],
+            ra=[150.0],
+            dec=[2.0],
+            ra_unit=["deg"],
+            dec_unit=["deg"],
+            coord_bibcode=["2099TEST....1A"],
+            coord_provenance=[coord_prov],
+            redshift=[0.05],
+            redshift_bibcode=["2099TEST....1A"],
+            redshift_provenance=[z_prov],
+        )
+    )
+    phot = pd.DataFrame(
+        dict(
+            name=["AT2099abc"] * 3,
+            bibcode=["2099TEST....1A"] * 3,
+            flux=[18.0, 18.5, 19.0],
+            flux_err=[0.1] * 3,
+            flux_unit=["mag(AB)"] * 3,
+            date=[60000.0, 60001.0, 60002.0],
+            date_format=["MJD"] * 3,
+            filter=["r"] * 3,
+            filter_eff=[620.0] * 3,
+            filter_eff_units=["nm"] * 3,
+            corr_host=[True, True, ""],
+            corr_av=[False, False, False],
+            provenance=[raw_prov, host_prov, ""],
+        )
+    )
+    metafile, photfile = tmp_path / "meta.csv", tmp_path / "phot.csv"
+    meta.to_csv(metafile, index=False)
+    phot.to_csv(photfile, index=False)
+
+    outpath = tmp_path / "out"
+    Otter.from_csvs(
+        metafile=str(metafile), photfile=str(photfile), local_outpath=str(outpath)
+    )
+    with open(outpath / "AT2099abc.json") as f:
+        out = _json.load(f)
+
+    OtterSchema.model_validate(out)
+
+    ph = out["photometry"][0]
+    assert ph["corr_host"] == [True, True, "null"]
+    assert ph["corr_av"] == [False, False, False]
+    assert [p["field"] for p in ph["provenance"]] == ["raw", "corr_host"]
+
+    assert out["coordinate"][0]["provenance"][0]["source"] == "Table 1"
+    z = [d for d in out["distance"] if d["distance_type"] == "redshift"][0]
+    assert z["provenance"][0]["quote"] == "at a redshift of z = 0.05"
+    assert "provenance" not in out["name"]["alias"][0]
