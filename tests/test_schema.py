@@ -187,3 +187,74 @@ def test_otter_validator():
     ]
 
     OtterSchema(**case1)
+
+
+def test_provenance_validator():
+    from otter.schema import ProvenanceSchema
+
+    ProvenanceSchema(field="raw", status="direct", source="Table 2")
+    ProvenanceSchema(
+        field="corr_host",
+        status="inferred",
+        source="arXiv tex",
+        quote="All photometry is host-subtracted.",
+    )
+    ProvenanceSchema(
+        field="date", status="derived", source="Table 2", method="MJD = t + 60000"
+    )
+
+    with pytest.raises(ValidationError):
+        ProvenanceSchema(field="corr_host", status="inferred", source="text")
+    with pytest.raises(ValidationError):
+        ProvenanceSchema(field="date", status="derived", source="Table 2")
+    with pytest.raises(ValidationError):
+        ProvenanceSchema(field="raw", status="guessed", source="Table 2")
+
+    # provenance is optional, and is accepted on reference-bearing entries
+    phot = dict(
+        reference="foo",
+        raw=[1.0],
+        raw_units="mag(AB)",
+        filter_key="r",
+        obs_type="uvoir",
+        date=[1.0],
+        date_format="MJD",
+    )
+    assert PhotometrySchema(**phot).provenance is None
+    ps = PhotometrySchema(
+        **phot, provenance=[dict(field="raw", status="direct", source="Table 1")]
+    )
+    assert ps.provenance[0].source == "Table 1"
+    with pytest.raises(ValidationError):
+        PhotometrySchema(**phot, provenance=[dict(field="raw", status="direct")])
+
+
+def test_model_validators_return_the_model():
+    """
+    model_validate should return the validated model (not None) without warnings
+    """
+    import warnings
+
+    phot = dict(
+        reference="foo",
+        raw=[1.0],
+        raw_units="mag(AB)",
+        filter_key="r",
+        obs_type="uvoir",
+        date=[1.0],
+        date_format="MJD",
+    )
+    otter_json = dict(
+        name=dict(default_name="foo", alias=[dict(value="foo", reference="foo")]),
+        coordinate=[
+            dict(reference="foo", ra=1, dec=1, ra_units="deg", dec_units="deg")
+        ],
+        reference_alias=[dict(name="foo", human_readable_name="Foo")],
+        photometry=[phot],
+        filter_alias=[dict(filter_key="r", filter_name="r")],
+    )
+
+    with warnings.catch_warnings():
+        warnings.simplefilter("error")
+        assert isinstance(PhotometrySchema.model_validate(phot), PhotometrySchema)
+        assert isinstance(OtterSchema.model_validate(otter_json), OtterSchema)
