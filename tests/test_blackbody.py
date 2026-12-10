@@ -24,6 +24,7 @@ from otter.io.blackbody import (
     fit_blackbody_curvefit,
     fit_blackbody_epochs,
     group_epochs,
+    correct_host_extinction,
 )
 
 logging.disable(logging.WARNING)  # clean_photometry is chatty
@@ -31,16 +32,23 @@ logging.disable(logging.WARNING)  # clean_photometry is chatty
 SIGMA_SB = const.sigma_sb.cgs.value
 FILTERS = {"UVW2": 2030, "UVM2": 2231, "UVW1": 2634, "g": 4770, "r": 6231, "i": 7625}
 cosmology = Planck18
+WAVE = np.array(list(FILTERS.values()), dtype=float)
+NO_DUST = {"phot_kwargs": {"correct_for_mw_dust": False}}
 
 
 # ----------------------------------------------------------------------------
 # helpers
 # ----------------------------------------------------------------------------
-def observed_flam(wave_obs, R, T, z, cosmology=Planck18):
+def dl_cm(z, cosmology=Planck18):
+    """Luminosity distance in cm."""
+    return cosmology.luminosity_distance(z).to(u.cm).value
+
+
+def observed_flam(wave_obs, r, t, z, cosmology=Planck18):
     """Observed F_lambda (erg/s/cm^2/A) of a blackbody of radius R (cm), temp T (K)."""
     d_l = cosmology.luminosity_distance(z).to(u.cm).value
-    L_lam = blackbody_lambda(np.asarray(wave_obs) / (1 + z), R / 1e15, T / 1e4)
-    return L_lam / (4 * np.pi * d_l**2 * (1 + z))
+    l_lam = blackbody_lambda(np.asarray(wave_obs) / (1 + z), r / 1e15, t / 1e4)
+    return l_lam / (4 * np.pi * d_l**2 * (1 + z))
 
 
 def fake_phot_df(epochs, z, frac_err=0.05, noise=False, seed=0):
@@ -50,16 +58,16 @@ def fake_phot_df(epochs, z, frac_err=0.05, noise=False, seed=0):
     """
     rng = np.random.default_rng(seed)
     rows = []
-    for mjd, R, T in epochs:
+    for mjd, r, t in epochs:
         for f, lam in FILTERS.items():
-            F = observed_flam(lam, R, T, z)
-            err = frac_err * F
+            flux = observed_flam(lam, r, t, z)
+            err = frac_err * flux
             rows.append(
                 dict(
                     converted_date=mjd + rng.uniform(-0.3, 0.3),
                     filter_name=f,
                     converted_wave=lam,
-                    converted_flux=F + (rng.normal(0, err) if noise else 0),
+                    converted_flux=flux + (rng.normal(0, err) if noise else 0),
                     converted_flux_err=err,
                 )
             )
@@ -69,9 +77,9 @@ def fake_phot_df(epochs, z, frac_err=0.05, noise=False, seed=0):
 def fake_transient(epochs, z=0.05, distances=None, mag_err=0.05):
     """A minimal OTTER-style Transient with AB-mag photometry."""
     dates, mags, keys = [], [], []
-    for mjd, R, T in epochs:
+    for mjd, r, t in epochs:
         for f, lam in FILTERS.items():
-            flam = observed_flam(lam, R, T, z)
+            flam = observed_flam(lam, r, t, z)
             fnu = flam * lam**2 / (const.c.cgs.value * 1e8)
             dates.append(mjd)
             mags.append(-2.5 * np.log10(fnu) - 48.6)
@@ -115,37 +123,37 @@ NO_DUST = {"phot_kwargs": {"correct_for_mw_dust": False}}
 # ----------------------------------------------------------------------------
 def test_blackbody_integrates_to_stefan_boltzmann():
     """Integral of L_lambda over all wavelengths must equal 4 pi R^2 sigma T^4."""
-    R, T = 3e15, 2e4
+    r, t = 3e15, 2e4
     wl = np.logspace(1, 7, 200000)  # 10 A to 1 mm
-    L_num = np.trapz(blackbody_lambda(wl, R / 1e15, T / 1e4), wl)
-    L_true = 4 * np.pi * R**2 * SIGMA_SB * T**4
-    assert L_num == pytest.approx(L_true, rel=1e-3)
+    l_num = np.trapezoid(blackbody_lambda(wl, r / 1e15, t / 1e4), wl)
+    l_true = 4 * np.pi * r**2 * SIGMA_SB * t**4
+    assert l_num == pytest.approx(l_true, rel=1e-3)
 
 
 @pytest.mark.parametrize(
-    "R,T,z", [(2e15, 2.5e4, 0.05), (6e15, 1.2e4, 0.02), (1e15, 4e4, 0.3)]
+    "r,t,z", [(2e15, 2.5e4, 0.05), (6e15, 1.2e4, 0.02), (1e15, 4e4, 0.3)]
 )
-def test_fit_recovers_noiseless_input(R, T, z):
+def test_fit_recovers_noiseless_input(r, t, z):
     wave = np.array(list(FILTERS.values()), dtype=float)
-    flam = observed_flam(wave, R, T, z)
+    flam = observed_flam(wave, r, t, z)
     d_l = cosmology.luminosity_distance(z).to(u.cm).value
     res = fit_blackbody_curvefit(wave, flam, 0.05 * flam, z, d_l)
 
-    assert res["T"] == pytest.approx(T, rel=1e-3)
-    assert res["R"] == pytest.approx(R, rel=1e-3)
-    assert res["L"] == pytest.approx(4 * np.pi * R**2 * SIGMA_SB * T**4, rel=1e-3)
+    assert res["T"] == pytest.approx(t, rel=1e-3)
+    assert res["R"] == pytest.approx(r, rel=1e-3)
+    assert res["L"] == pytest.approx(4 * np.pi * r**2 * SIGMA_SB * t**4, rel=1e-3)
 
 
 def test_fit_with_noise_is_within_errors():
     """With 5% noise, the answer should be within ~3 sigma of the truth."""
-    R, T, z = 3e15, 2e4, 0.05
+    r, t, z = 3e15, 2e4, 0.05
     d_l = cosmology.luminosity_distance(z).to(u.cm).value
-    df = fake_phot_df([(60000, R, T)], z, noise=True, seed=42)
+    df = fake_phot_df([(60000, r, t)], z, noise=True, seed=42)
     res = fit_blackbody_curvefit(
         df.converted_wave, df.converted_flux, df.converted_flux_err, z, d_l
     )
-    assert abs(res["T"] - T) < 3 * res["T_err"]
-    assert abs(res["R"] - R) < 3 * res["R_err"]
+    assert abs(res["T"] - t) < 3 * res["T_err"]
+    assert abs(res["R"] - r) < 3 * res["R_err"]
     assert res["T_err"] > 0 and res["R_err"] > 0
 
 
@@ -162,14 +170,12 @@ def test_unweighted_fit_when_no_errors():
 # ----------------------------------------------------------------------------
 # blackbody.py: distance and cosmology
 # ----------------------------------------------------------------------------
-@pytest.mark.parametrize(
-    "cosmo", [Planck18, WMAP9, FlatLambdaCDM(H0=70, Om0=0.3)]
-)
+@pytest.mark.parametrize("cosmo", [Planck18, WMAP9, FlatLambdaCDM(H0=70, Om0=0.3)])
 def test_luminosity_distance_matches_astropy(cosmo):
-    t = fake_transient([(60961, 2e15, 2.5e4)], z=0.05)
+    transient = fake_transient([(60961, 2e15, 2.5e4)], z=0.05)
 
     # what our method gives, as a plain number in Mpc
-    ours = t.get_luminosity_distance(cosmology=cosmo).to_value(u.Mpc)
+    ours = transient.get_luminosity_distance(cosmology=cosmo).to_value(u.Mpc)
 
     # what astropy gives directly, also a plain number in Mpc
     expected = cosmo.luminosity_distance(0.05).to_value(u.Mpc)
@@ -178,13 +184,14 @@ def test_luminosity_distance_matches_astropy(cosmo):
 
 
 def test_default_cosmology_is_planck18():
-    t = fake_transient([(60961, 2e15, 2.5e4)], z=0.05)
+    transient = fake_transient([(60961, 2e15, 2.5e4)], z=0.05)
 
     # no cosmology passed, so it should use Planck18
-    ours = t.get_luminosity_distance().to_value(u.Mpc)
+    ours = transient.get_luminosity_distance().to_value(u.Mpc)
     expected = Planck18.luminosity_distance(0.05).to_value(u.Mpc)
 
     assert ours == pytest.approx(expected)
+
 
 def test_cosmology_changes_radius_not_temperature():
     """
@@ -204,8 +211,6 @@ def test_cosmology_changes_radius_not_temperature():
 
     assert res_c["T"] == pytest.approx(res_p["T"], rel=1e-4)
     assert res_c["R"] / res_p["R"] == pytest.approx(d_other / d_planck, rel=1e-4)
-
-
 
 
 # ----------------------------------------------------------------------------
@@ -228,9 +233,9 @@ def test_fit_epochs_one_row_per_epoch():
     res = fit_blackbody_epochs(fake_phot_df(truth, 0.05), z=0.05, d_l=d_l)
 
     assert len(res) == 3
-    for (_, R, T), (_, row) in zip(truth, res.iterrows()):
-        assert row["T"] == pytest.approx(T, rel=1e-3)
-        assert row["R"] == pytest.approx(R, rel=1e-3)
+    for (_, r, t), (_, row) in zip(truth, res.iterrows()):
+        assert row["T"] == pytest.approx(t, rel=1e-3)
+        assert row["R"] == pytest.approx(r, rel=1e-3)
 
 
 def test_fit_epochs_skips_too_few_filters():
@@ -250,22 +255,121 @@ def test_fit_epochs_date_range():
     assert res["T"].iloc[0] == pytest.approx(1.5e4, rel=1e-3)
 
 
+@pytest.mark.parametrize(
+    "bands,expected",
+    [
+        (["UVW2", "UVM2", "UVW1", "g", "r", "i"], 1),  # UV + optical: fit
+        (["g", "r", "i"], 0),  # optical only: skipped
+        (["UVW2", "UVM2", "UVW1"], 0),  # UV only: skipped
+    ],
+)
+def test_fit_epochs_requires_uv_and_optical(bands, expected):
+    df = fake_phot_df([(60961, 2e15, 2.5e4)], 0.05)
+    sub = df[df.filter_name.isin(bands)]
+    assert len(fit_blackbody_epochs(sub, z=0.05, d_l=dl_cm(0.05))) == expected
+
+
+def test_fit_epochs_uv_optical_rule_can_be_turned_off():
+    df = fake_phot_df([(60961, 2e15, 2.5e4)], 0.05)
+    optical = df[df.filter_name.isin(["g", "r", "i"])]
+    res = fit_blackbody_epochs(
+        optical, z=0.05, d_l=dl_cm(0.05), require_uv_optical=False
+    )
+    assert len(res) == 1
+
+
+def test_transient_fit_drops_single_side_epochs():
+    """Through Transient.fit_blackbody: an optical-only night is not fit."""
+    transient = fake_transient([(60961, 2e15, 2.5e4), (60975, 5e15, 1.5e4)])
+    # remove the UV points from the second epoch
+    phot = transient["photometry"][0]
+    keep = [
+        not (d == 60975 and f.startswith("UV"))
+        for d, f in zip(phot["date"], phot["filter_key"])
+    ]
+    for k in ["raw", "filter_key", "date", "upperlimit", "raw_err"]:
+        phot[k] = [v for v, ok in zip(phot[k], keep) if ok]
+
+    res = transient.fit_blackbody(**NO_DUST)
+    assert len(res) == 1
+    assert res["T"].iloc[0] == pytest.approx(2.5e4, rel=1e-3)
+
+
+# ----------------------------------------------------------------------------
+# blackbody.py: host extinction
+# ----------------------------------------------------------------------------
+def test_host_extinction_zero_changes_nothing():
+    df = fake_phot_df([(60961, 2e15, 2.5e4)], 0.05)
+    out = correct_host_extinction(df, z=0.05, ebv=0)
+    pd.testing.assert_frame_equal(out, df)
+
+
+def test_host_extinction_brightens_blue_more():
+    df = fake_phot_df([(60961, 2e15, 2.5e4)], 0.05)
+    out = correct_host_extinction(df, z=0.05, ebv=0.1)
+    boost = (out.converted_flux / df.converted_flux).values
+    assert np.all(boost > 1)
+    # UVW2 (bluest) is boosted more than i (reddest)
+    assert boost[df.filter_name == "UVW2"][0] > boost[df.filter_name == "i"][0]
+    # relative errors are unchanged
+    np.testing.assert_allclose(
+        out.converted_flux_err / out.converted_flux,
+        df.converted_flux_err / df.converted_flux,
+    )
+
+
+def test_host_extinction_round_trip():
+    """Redden a blackbody with known host dust, correct it, and recover T and R."""
+    from dust_extinction.parameter_averages import G23
+
+    z, ebv = 0.05, 0.15
+    df = fake_phot_df([(60961, 2e15, 2.5e4)], z)
+    trans = G23(Rv=3.1).extinguish(
+        df.converted_wave.values / (1 + z) * 1e-4 * u.um, Ebv=ebv
+    )
+    reddened = df.assign(
+        converted_flux=df.converted_flux * trans,
+        converted_flux_err=df.converted_flux_err * trans,
+    )
+
+    # without the correction the fit is too cool
+    res_bad = fit_blackbody_epochs(reddened, z=z, d_l=dl_cm(z))
+    assert res_bad["T"].iloc[0] < 0.9 * 2.5e4
+
+    fixed = correct_host_extinction(reddened, z=z, ebv=ebv)
+    res = fit_blackbody_epochs(fixed, z=z, d_l=dl_cm(z))
+    assert res["T"].iloc[0] == pytest.approx(2.5e4, rel=1e-3)
+    assert res["R"].iloc[0] == pytest.approx(2e15, rel=1e-3)
+
+
+def test_host_extinction_skips_points_outside_dust_law():
+    df = pd.DataFrame(
+        {
+            "converted_wave": [500.0, 5000.0],
+            "converted_flux": [1.0, 1.0],
+            "converted_flux_err": [0.1, 0.1],
+        }
+    )  # 500 A is bluer than G23's 912 A limit
+    out = correct_host_extinction(df, z=0.0, ebv=0.1)
+    assert out.attrs["n_host_ext_skipped"] == 1
+    assert out.converted_flux.iloc[0] == 1.0
+    assert out.converted_flux.iloc[1] > 1.0
 
 
 # ----------------------------------------------------------------------------
 # Transient.get_luminosity_distance
 # ----------------------------------------------------------------------------
 def test_distance_from_redshift():
-    t = fake_transient([(60961, 2e15, 2.5e4)], z=0.05)
-    assert t.get_luminosity_distance().to_value(u.Mpc) == pytest.approx(
+    transient = fake_transient([(60961, 2e15, 2.5e4)], z=0.05)
+    assert transient.get_luminosity_distance().to_value(u.Mpc) == pytest.approx(
         Planck18.luminosity_distance(0.05).to_value(u.Mpc)
     )
 
 
 def test_distance_uses_given_cosmology():
-    t = fake_transient([(60961, 2e15, 2.5e4)], z=0.05)
-    d_p = t.get_luminosity_distance()
-    d_w = t.get_luminosity_distance(cosmology=WMAP9)
+    transient = fake_transient([(60961, 2e15, 2.5e4)], z=0.05)
+    d_p = transient.get_luminosity_distance()
+    d_w = transient.get_luminosity_distance(cosmology=WMAP9)
     assert d_w.to_value(u.Mpc) == pytest.approx(
         WMAP9.luminosity_distance(0.05).to_value(u.Mpc)
     )
@@ -273,15 +377,16 @@ def test_distance_uses_given_cosmology():
 
 
 def test_no_redshift_returns_none():
-    dists = [{"value": 16.5, "unit": "Mpc", "distance_type": "luminosity",
-              "reference": "y"}]
-    t = fake_transient([(60961, 2e15, 2.5e4)], distances=dists)
-    assert t.get_luminosity_distance() is None
+    dists = [
+        {"value": 16.5, "unit": "Mpc", "distance_type": "luminosity", "reference": "y"}
+    ]
+    transient = fake_transient([(60961, 2e15, 2.5e4)], distances=dists)
+    assert transient.get_luminosity_distance() is None
 
 
 def test_no_distance_returns_none():
-    t = Transient({"name": {"default_name": "2025none", "alias": []}})
-    assert t.get_luminosity_distance() is None
+    transient = Transient({"name": {"default_name": "2025none", "alias": []}})
+    assert transient.get_luminosity_distance() is None
 
 
 # ----------------------------------------------------------------------------
@@ -292,15 +397,16 @@ def test_transient_fit_end_to_end():
     res = fake_transient(truth, z=0.05).fit_blackbody(**NO_DUST)
 
     assert len(res) == 2
-    for (_, R, T), (_, row) in zip(truth, res.iterrows()):
-        assert row["T"] == pytest.approx(T, rel=1e-3)
-        assert row["R"] == pytest.approx(R, rel=1e-3)
+    for (_, r, t), (_, row) in zip(truth, res.iterrows()):
+        assert row["T"] == pytest.approx(t, rel=1e-3)
+        assert row["R"] == pytest.approx(r, rel=1e-3)
 
 
 def test_transient_fit_with_other_cosmology():
-    t = fake_transient([(60961, 2e15, 2.5e4)], z=0.05)  # data made with Planck18
+    transient = fake_transient([(60961, 2e15, 2.5e4)], z=0.05)
+    # data made with Planck18
     cosmo = FlatLambdaCDM(H0=50, Om0=0.3)
-    res = t.fit_blackbody(cosmology=cosmo, **NO_DUST)
+    res = transient.fit_blackbody(cosmology=cosmo, **NO_DUST)
 
     d_ratio = (
         cosmo.luminosity_distance(0.05).to(u.cm).value
@@ -311,10 +417,10 @@ def test_transient_fit_with_other_cosmology():
 
 
 def test_transient_fit_without_distance_raises():
-    t = fake_transient([(60961, 2e15, 2.5e4)])
-    del t["distance"]
+    transient = fake_transient([(60961, 2e15, 2.5e4)])
+    del transient["distance"]
     with pytest.raises(OtterLimitationError):
-        t.fit_blackbody(**NO_DUST)
+        transient.fit_blackbody(**NO_DUST)
 
 
 @pytest.mark.xfail(
@@ -327,8 +433,8 @@ def test_transient_flux_errors_from_mags():
     Expected to fail until the clean_photometry error propagation is fixed;
     after the fix, remove the xfail marker.
     """
-    t = fake_transient([(60961, 2e15, 2.5e4)], mag_err=0.05)
-    phot = t.clean_photometry(
+    transient = fake_transient([(60961, 2e15, 2.5e4)], mag_err=0.05)
+    phot = transient.clean_photometry(
         flux_unit="erg/(s cm2 AA)", wave_unit="AA", correct_for_mw_dust=False
     )
     frac = phot.converted_flux_err / phot.converted_flux
