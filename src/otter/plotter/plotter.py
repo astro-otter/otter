@@ -264,3 +264,260 @@ def plot_sed(
         fig.update_layout(xaxis_title=xlabel, yaxis_title=ylabel)
 
     return fig
+
+
+def _spectrum_label(row, rest_frame=False):
+    """
+    Build a one line legend label for a spectrum from whatever metadata it has.
+
+    Vetters and users identify a spectrum by its phase, telescope and
+    instrument, so prefer those and fall back gracefully when they are absent
+    rather than printing "None".
+    """
+    parts = []
+
+    phase = row.get("phase")
+    if phase is not None and not pd.isna(phase):
+        frame = "rest" if rest_frame else "obs"
+        parts.append(f"{float(phase):+.1f} d ({frame})")
+    elif row.get("converted_date") is not None and not pd.isna(
+        row.get("converted_date")
+    ):
+        parts.append(f"MJD {float(row['converted_date']):.2f}")
+
+    for key in ["telescope", "instrument"]:
+        value = row.get(key)
+        if value is not None and not pd.isna(value) and str(value).strip() != "":
+            parts.append(str(value))
+
+    return " | ".join(parts) if len(parts) > 0 else "spectrum"
+
+
+def plot_spectrum(
+    wavelength,
+    flux,
+    fluxerr=None,
+    wave_unit: str = "Angstrom",
+    flux_unit: str = None,
+    backend: str = "matplotlib",
+    ax=None,
+    label: str = None,
+    offset: float = 0.0,
+    show_err: bool = False,
+    rest_frame: bool = False,
+    xlabel: str = None,
+    ylabel: str = None,
+    **kwargs,
+):
+    """
+    Plot a single 1D spectrum.
+
+    Note this draws a LINE, not points with error bars like `plot_light_curve`
+    and `plot_sed`. A spectrum is a densely sampled continuum, so error bars on
+    all ~1000 points would obscure the very features you are looking at.
+    `show_err` is therefore opt in, and renders as a shaded band rather than
+    bars.
+
+    Args:
+        wavelength (array): The wavelength array.
+        flux (array): The flux array, the same length as `wavelength`.
+        fluxerr (array): Optional flux uncertainties, used only when
+                         `show_err` is True.
+        wave_unit (str): The wavelength units, used to label the x axis.
+        flux_unit (str): The flux units, used to label the y axis. Spectra are
+                         often in arbitrary or normalized units, so this may be
+                         None.
+        backend (str): "matplotlib" (default) or "plotly".
+        ax: An existing matplotlib axis or plotly Figure to draw onto. Created
+            if not given, which is what lets you stack several spectra.
+        label (str): Legend label for this spectrum.
+        offset (float): A constant added to the flux, for stacking several
+                        spectra in one panel without them overlapping.
+        show_err (bool): If True, shade the +/- fluxerr region. Default False.
+        rest_frame (bool): Only affects the axis label, to record whether these
+                           wavelengths were de-redshifted. The conversion itself
+                           happens in `Transient.clean_spectra`.
+        xlabel (str): Override the x axis label.
+        ylabel (str): Override the y axis label.
+        **kwargs: Passed through to matplotlib's `plot` or plotly's
+                  `add_scatter`.
+
+    Returns:
+        Either a matplotlib axis or a plotly figure.
+
+    Raises:
+        ValueError: If the wavelength and flux arrays have different lengths,
+                    since then the correspondence between them is meaningless.
+    """
+    wavelength = np.asarray(wavelength, dtype=float)
+    flux = np.asarray(flux, dtype=float)
+
+    if len(wavelength) != len(flux):
+        raise ValueError(
+            f"wavelength has {len(wavelength)} values but flux has {len(flux)}!"
+            + " These arrays must be parallel."
+        )
+
+    if len(wavelength) == 0:
+        raise ValueError("Cannot plot an empty spectrum!")
+
+    flux = flux + offset
+
+    if fluxerr is not None:
+        fluxerr = np.asarray(fluxerr, dtype=float)
+        if len(fluxerr) != len(wavelength):
+            raise ValueError(
+                f"fluxerr has {len(fluxerr)} values but wavelength has"
+                + f" {len(wavelength)}! These arrays must be parallel."
+            )
+
+    if xlabel is None:
+        frame = "Rest frame w" if rest_frame else "W"
+        xlabel = f"{frame}avelength [{wave_unit}]"
+
+    if ylabel is None:
+        ylabel = f"Flux [{flux_unit}]" if flux_unit else "Flux"
+
+    plotter = OtterPlotter(backend)
+
+    if plotter.backend == "matplotlib.pyplot":
+        if ax is None:
+            _, ax = plotter.plotter.subplots()
+
+        ax.plot(wavelength, flux, label=label, **kwargs)
+
+        if show_err and fluxerr is not None:
+            ax.fill_between(
+                wavelength,
+                flux - fluxerr,
+                flux + fluxerr,
+                alpha=0.25,
+                linewidth=0,
+            )
+
+        ax.set_xlabel(xlabel)
+        ax.set_ylabel(ylabel)
+
+        return ax
+
+    # plotly
+    go_module = plotter.plotter
+    fig = go_module.Figure() if ax is None else ax
+
+    error_y = dict(type="data", array=fluxerr, visible=True) if show_err else None
+
+    fig.add_scatter(
+        x=wavelength,
+        y=flux,
+        mode="lines",
+        name=label,
+        error_y=error_y,
+        **kwargs,
+    )
+
+    fig.update_layout(xaxis_title=xlabel, yaxis_title=ylabel)
+
+    return fig
+
+
+def plot_spectra(
+    spectra: pd.DataFrame,
+    backend: str = "matplotlib",
+    ax=None,
+    offset_step: float = 0.0,
+    normalize: bool = False,
+    show_err: bool = False,
+    sort_by: str = "phase",
+    **kwargs,
+):
+    """
+    Plot every spectrum in a `clean_spectra` or `get_spec` result in one panel.
+
+    This is the function the website and the vetting page want: it takes the
+    DataFrame straight from `Transient.clean_spectra` or `Otter.get_spec` and
+    draws the lot, labelled by phase and instrument.
+
+    Args:
+        spectra (pd.DataFrame): Output of `clean_spectra`/`get_spec`, i.e. one
+                                row per spectrum with `wavelength` and `flux`
+                                array columns.
+        backend (str): "matplotlib" (default) or "plotly".
+        ax: An existing axis or figure to draw onto.
+        offset_step (float): Vertical offset added per spectrum, to stack them
+                             instead of overplotting. In the same units as the
+                             flux, unless `normalize` is True, in which case
+                             something like 1.0 is sensible.
+        normalize (bool): If True, divide each spectrum by its own median so
+                          spectra with wildly different calibrations can be
+                          compared. Useful because a normalized spectrum and an
+                          absolutely calibrated one can differ by many orders
+                          of magnitude.
+        show_err (bool): Pass through to `plot_spectrum`.
+        sort_by (str): Column to sort by before plotting, so the stack is in a
+                       sensible order. Ignored if the column is absent.
+        **kwargs: Passed through to `plot_spectrum`.
+
+    Returns:
+        Either a matplotlib axis or a plotly figure.
+
+    Raises:
+        FailedQueryError: If `spectra` is empty.
+    """
+    if len(spectra) == 0:
+        raise FailedQueryError("There are no spectra to plot!")
+
+    if sort_by is not None and sort_by in spectra.columns:
+        spectra = spectra.sort_values(sort_by)
+
+    # every row should agree on units, but don't assume it
+    wave_units = {
+        str(u) for u in spectra.get("converted_wave_unit", pd.Series(dtype=str))
+    }
+    if len(wave_units) > 1:
+        warn(
+            f"These spectra have mixed wavelength units ({wave_units})!"
+            + " The x axis label will only name one of them."
+        )
+
+    wave_unit = wave_units.pop() if len(wave_units) > 0 else "Angstrom"
+
+    flux_units = {str(u) for u in spectra.get("flux_units", pd.Series(dtype=str))}
+    flux_unit = flux_units.pop() if len(flux_units) == 1 else None
+
+    if normalize:
+        flux_unit = "normalized"
+
+    rest_frame = bool(spectra.get("rest_frame", pd.Series([False])).any())
+
+    for i, (_, row) in enumerate(spectra.iterrows()):
+        flux = np.asarray(row["flux"], dtype=float)
+        fluxerr = row.get("fluxerr")
+
+        if normalize:
+            median = np.nanmedian(flux)
+            if median != 0 and np.isfinite(median):
+                flux = flux / median
+                if fluxerr is not None:
+                    fluxerr = np.asarray(fluxerr, dtype=float) / median
+            else:
+                warn(
+                    "Could not normalize a spectrum because its median flux is"
+                    + " zero or not finite, so it is plotted unnormalized."
+                )
+
+        ax = plot_spectrum(
+            row["wavelength"],
+            flux,
+            fluxerr=fluxerr,
+            wave_unit=wave_unit,
+            flux_unit=flux_unit,
+            backend=backend,
+            ax=ax,
+            label=_spectrum_label(row, rest_frame=rest_frame),
+            offset=i * offset_step,
+            show_err=show_err,
+            rest_frame=rest_frame,
+            **kwargs,
+        )
+
+    return ax

@@ -41,6 +41,7 @@ except (OSError, ModuleNotFoundError):
 # import important stuff
 from .io.otter import Otter
 from .io.transient import Transient
+from .io.spectrum_reader import read_spectrum_file
 from . import util
 from . import schema
 from . import exceptions
@@ -50,7 +51,14 @@ try:
     from .io.host import Host
     from .io.data_finder import DataFinder
     from .plotter.otter_plotter import OtterPlotter
-    from .plotter.plotter import plot_light_curve, plot_sed, quick_view, query_quick_view
+    from .plotter.plotter import (
+        plot_light_curve,
+        plot_sed,
+        plot_spectrum,
+        plot_spectra,
+        quick_view,
+        query_quick_view,
+    )
 except ModuleNotFoundError:
     logger.warning(
         "Not loading DataFinder, Host, and plotter modules for a minimal installation"

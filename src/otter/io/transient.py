@@ -162,6 +162,7 @@ class Transient(MutableMapping):
             "filter_alias",
             "schema_version",
             "photometry",
+            "spectra",
             "classification",
             "host",
         }
@@ -174,6 +175,7 @@ class Transient(MutableMapping):
             "filter_alias": None,
             "schema_version": None,
             "photometry": None,
+            "spectra": None,
             "classification": None,
             "host": [
                 "host_ra",
@@ -192,6 +194,7 @@ class Transient(MutableMapping):
             "filter_alias": None,
             "schema_version": None,
             "photometry": None,
+            "spectra": None,
             "classification": None,
             "host": None,
         }
@@ -1068,6 +1071,243 @@ class Transient(MutableMapping):
         logger.removeFilter(warn_filt)
         return outdata[cols_in_order]
 
+    def clean_spectra(
+        self,
+        wave_unit: u.Unit = "Angstrom",
+        date_unit: str = "MJD",
+        rest_frame: bool = False,
+        regime: str = None,
+        use_ignore_flag: bool = True,
+    ) -> pd.DataFrame:
+        """
+        Ensure the spectra associated with this transient are all in the same
+        wavelength units, and annotate each one with its phase.
+
+        This deliberately returns ONE ROW PER SPECTRUM rather than one row per
+        datapoint, which is how `clean_photometry` works. A spectrum is a
+        thousand-ish point array that only means anything as a unit, and
+        exploding it would both lose that grouping and produce enormous tables
+        (ASASSN-14li alone has 69 spectra of ~1152 points). The `wavelength`,
+        `flux` and `fluxerr` columns therefore each hold a numpy array.
+
+        Flux is deliberately NOT converted. Spectra arrive in f_lambda, f_nu,
+        counts, or normalized-to-continuum, and converting between them needs
+        information (the calibration, the normalization) that is not stored.
+        `flux_units` is passed through verbatim so a caller can decide.
+
+        Args:
+            wave_unit (astropy.unit.Unit): The unit to convert all wavelength
+                                           arrays to. Must have a base unit of
+                                           length. Default is Angstrom.
+            date_unit (str): Valid astropy time format for the output dates,
+                             for example "mjd", "jd", or "iso". See the astropy
+                             Time docs for the full list of formats.
+            rest_frame (bool): If True, divide wavelengths by (1+z) to put them
+                               in the rest frame. Requires a known redshift;
+                               spectra are skipped with a warning if there isn't
+                               one. Default is False, i.e. return the
+                               wavelengths as observed.
+            regime (str): If given, only return spectra whose
+                          `wavelength_regime` matches ("uv", "opt", or "ir").
+            use_ignore_flag (bool): If True (the default) drop spectra tagged
+                                    with "ignore=true" in the database.
+
+        Returns:
+            A pandas DataFrame with one row per spectrum, including a `phase`
+            column in days relative to the discovery date. `phase` is NaN when
+            the discovery date or the spectrum date is unknown.
+
+        Raises:
+            FailedQueryError: If this transient has no spectra at all, or none
+                              left after filtering.
+        """
+        if "spectra" not in self or len(self["spectra"]) == 0:
+            raise FailedQueryError("No spectra for this object!")
+
+        wave_unit = u.Unit(wave_unit)
+        if not wave_unit.is_equivalent(u.Angstrom):
+            raise IOError(f"{wave_unit} is not a wavelength unit!")
+
+        # get_redshift raises KeyError when there is no distance key at all,
+        # unlike get_discovery_date which returns None. Plenty of transients
+        # have no redshift, and we only need it for the rest frame, so treat a
+        # missing one as simply unknown.
+        try:
+            redshift = self.get_redshift()
+        except KeyError:
+            redshift = None
+
+        if rest_frame and redshift is None:
+            logger.warning(
+                f"{self.default_name} has no redshift, so its spectra can not be"
+                + " moved to the rest frame. Returning observed wavelengths."
+            )
+
+        # The discovery date is the zero point for the phase. It may legitimately
+        # be missing, in which case every phase is NaN rather than an error.
+        # get_discovery_date builds its Time outside its own try/except, so a
+        # malformed stored date raises rather than returning None.
+        try:
+            discovery = self.get_discovery_date()
+        except (KeyError, ValueError) as exc:
+            logger.warning(
+                f"Could not read the discovery date for {self.default_name}"
+                + f" because {exc}, so spectrum phases will be NaN."
+            )
+            discovery = None
+
+        if discovery is None:
+            logger.warning(
+                f"{self.default_name} has no discovery date, so spectrum phases"
+                + " can not be computed."
+            )
+
+        rows = []
+        for spectrum in self["spectra"]:
+            if use_ignore_flag and spectrum.get("ignore"):
+                continue
+
+            if regime is not None and spectrum.get("wavelength_regime") != regime:
+                continue
+
+            row = {
+                key: value
+                for key, value in spectrum.items()
+                if key not in {"wavelength", "flux", "fluxerr"}
+            }
+
+            # convert the wavelength array into the requested unit
+            raw_unit = u.Unit(spectrum["wavelength_units"])
+            wave = (np.asarray(spectrum["wavelength"], dtype=float) * raw_unit).to(
+                wave_unit, equivalencies=u.spectral()
+            )
+
+            in_rest_frame = bool(rest_frame and redshift is not None)
+            if in_rest_frame:
+                wave = wave / (1.0 + redshift)
+
+            row["wavelength"] = wave.value
+            row["flux"] = np.asarray(spectrum["flux"], dtype=float)
+            row["fluxerr"] = (
+                np.asarray(spectrum["fluxerr"], dtype=float)
+                if spectrum.get("fluxerr") is not None
+                else None
+            )
+
+            row["converted_wave_unit"] = str(wave_unit)
+            row["rest_frame"] = in_rest_frame
+            row["min_wave"] = float(np.min(wave.value))
+            row["max_wave"] = float(np.max(wave.value))
+            row["npoints"] = len(wave.value)
+
+            # the observation date, plus the phase relative to discovery
+            date, phase = self._spectrum_date_and_phase(
+                spectrum, discovery, date_unit, redshift, in_rest_frame
+            )
+            row["converted_date"] = date
+            row["converted_date_unit"] = date_unit
+            row["phase"] = phase
+
+            row["human_readable_refs"] = self._human_readable_refs(
+                spectrum.get("reference")
+            )
+
+            rows.append(row)
+
+        if len(rows) == 0:
+            raise FailedQueryError(
+                "No spectra left for this object after filtering!"
+                + " Try regime=None or use_ignore_flag=False."
+            )
+
+        out = pd.DataFrame(rows)
+        out["name"] = [self.default_name] * len(out)
+
+        firstcols = [
+            "name",
+            "converted_date",
+            "phase",
+            "wavelength",
+            "flux",
+            "fluxerr",
+            "converted_wave_unit",
+            "flux_units",
+            "rest_frame",
+            "min_wave",
+            "max_wave",
+            "npoints",
+            "telescope",
+            "instrument",
+            "reference",
+            "human_readable_refs",
+        ]
+
+        present = [col for col in firstcols if col in out.columns]
+        othercols = [col for col in out.columns if col not in present]
+
+        return out[present + othercols]
+
+    def _spectrum_date_and_phase(
+        self, spectrum, discovery, date_unit, redshift, in_rest_frame
+    ):
+        """
+        Convert one spectrum's date into `date_unit` and work out its phase in
+        days relative to `discovery`.
+
+        The phase is time-dilated by (1+z) only when the wavelengths were also
+        moved to the rest frame, so that a row is internally consistent: it
+        makes no sense to report a rest frame phase next to observed
+        wavelengths.
+
+        Returns a tuple of (converted_date, phase), either of which may be NaN.
+        """
+        raw_date = spectrum.get("date")
+
+        if raw_date is None or str(raw_date).strip() == "":
+            return np.nan, np.nan
+
+        fmt = spectrum.get("date_format", "mjd")
+
+        try:
+            obs_time = Time(str(raw_date).strip(), format=fmt)
+        except Exception as exc:
+            logger.warning(
+                f"Could not parse the spectrum date {raw_date!r}"
+                + f" with format {fmt!r} because {exc}"
+            )
+            return np.nan, np.nan
+
+        # matches how clean_photometry converts dates, so the two agree
+        try:
+            converted_date = obs_time.to_value(date_unit.lower())
+        except (AttributeError, ValueError) as exc:
+            raise IOError(f"{date_unit} is not a valid astropy time format!") from exc
+
+        if discovery is None:
+            return converted_date, np.nan
+
+        phase = (obs_time.mjd - discovery.mjd) * u.day
+
+        if in_rest_frame:
+            phase = phase / (1.0 + redshift)
+
+        return converted_date, phase.to_value(u.day)
+
+    def _human_readable_refs(self, reference):
+        """
+        Map an ADS bibcode (or list of them) onto the human readable source
+        names in `reference_alias`, falling back to the bibcode itself.
+        """
+        if reference is None:
+            return None
+
+        refs = reference if isinstance(reference, (list, np.ndarray)) else [reference]
+
+        try:
+            return "<br>".join([self.srcmap[bibcode] for bibcode in refs])
+        except KeyError:
+            return "<br>".join([str(ref) for ref in refs])
+
     def get_ebv(self):
         """
         Get the E(B-V) for this transient from SFD.
@@ -1613,6 +1853,69 @@ class Transient(MutableMapping):
 
                 out[key][i1] = newdict  # replace the dictionary at i1 with the new dict
 
+    def _merge_spectra(t1, t2, out):  # noqa: N805
+        """
+        Combine spectra from two transients.
+
+        Spectra are deliberately NOT merged through `_merge_arbitrary`. That
+        method stringifies every cell and uses it as a pandas groupby key, which
+        would be both extremely slow and meaningless for the long wavelength and
+        flux arrays a spectrum carries.
+
+        Instead we treat each spectrum as an indivisible record and deduplicate
+        on identity: a spectrum is "the same" if it shares a reference, a date,
+        and a wavelength range with one we already have. Matching spectra have
+        their references unioned; everything else is appended.
+        """
+
+        key = "spectra"
+
+        def _identity(spec):
+            # the wavelength range is rounded so that float noise in a
+            # re-reduced file doesn't make an identical spectrum look new
+            wave = spec.get("wavelength") or []
+            wave_range = (
+                (round(min(wave), 4), round(max(wave), 4)) if len(wave) > 0 else ()
+            )
+            return (
+                str(spec.get("date")),
+                str(spec.get("telescope")),
+                str(spec.get("instrument")),
+                len(wave),
+                wave_range,
+            )
+
+        out[key] = deepcopy(t1[key])
+
+        existing = {}
+        for i, spec in enumerate(out[key]):
+            existing.setdefault(_identity(spec), i)
+
+        for spec in deepcopy(t2[key]):
+            idx = existing.get(_identity(spec))
+
+            if idx is None:
+                # we've never seen this spectrum, so just add it
+                existing[_identity(spec)] = len(out[key])
+                out[key].append(spec)
+                continue
+
+            # this is the same spectrum from another source, so union the
+            # references and keep the copy we already had
+            refs = out[key][idx].get("reference")
+            refs = list(refs) if isinstance(refs, (list, np.ndarray)) else [refs]
+
+            newrefs = spec.get("reference")
+            newrefs = (
+                list(newrefs) if isinstance(newrefs, (list, np.ndarray)) else [newrefs]
+            )
+
+            for ref in newrefs:
+                if ref not in refs:
+                    refs.append(ref)
+
+            out[key][idx]["reference"] = refs
+
     def _merge_class(t1, t2, out):  # noqa: N805
         """
         Combine the classification attribute
@@ -1737,6 +2040,8 @@ class Transient(MutableMapping):
             t1._merge_schema_version(t2, out)
         elif key == "photometry":
             t1._merge_photometry(t2, out)
+        elif key == "spectra":
+            t1._merge_spectra(t2, out)
         elif key == "classification":
             t1._merge_class(t2, out)
         else:

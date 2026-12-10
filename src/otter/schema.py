@@ -229,6 +229,8 @@ class PhotometrySchema(BaseModel):
                 "If you provide date_min or date_max you must provide the other!"
             )
 
+        return self
+
     @model_validator(mode="after")
     def _ensure_xray_model(self):
         """
@@ -240,6 +242,110 @@ class PhotometrySchema(BaseModel):
         #     raise ValueError(
         #         "Need an xray_model for this xray data!"
         #     )
+
+        return self
+
+
+class SpectraSchema(BaseModel):
+    """
+    Schema for a single 1D spectrum.
+
+    The flux and wavelength arrays are stored inline as parallel lists of floats,
+    so ``wavelength[i]`` corresponds to ``flux[i]``. The key names follow the
+    legacy ``otter.util.spectra_schema`` dictionary.
+    """
+
+    # required keywords
+    reference: Union[str, List[str]]
+    wavelength: List[float]
+    wavelength_units: str
+    flux: List[float]
+    flux_units: str
+    date: Union[str, float, int]
+    date_format: str
+
+    # how the wavelength units were determined. "header" means they were read
+    # from a FITS header, "user" means the uploader told us explicitly, and
+    # "inferred" means they were guessed from the wavelength range and still
+    # need a human to confirm them during vetting.
+    wavelength_units_origin: Optional[str] = None
+    wavelength_regime: Optional[str] = None
+
+    # optional data arrays, must be the same length as wavelength/flux if given
+    fluxerr: Optional[List[float]] = None
+    raw: Optional[List[float]] = None
+    raw_err: Optional[List[float]] = None
+    sky: Optional[List[float]] = None
+    lamp: Optional[List[float]] = None
+
+    # optional metadata
+    date_err: Optional[Union[str, float, int]] = None
+    telescope: Optional[str] = None
+    instrument: Optional[str] = None
+    exptime: Optional[Union[str, float, int]] = None
+    slit: Optional[Union[str, float, int]] = None
+    airmass: Optional[Union[str, float, int]] = None
+    disperser: Optional[str] = None
+    resolution: Optional[Union[str, float, int]] = None
+    resolution_units: Optional[str] = None
+    min_wave: Optional[float] = None
+    max_wave: Optional[float] = None
+    filter: Optional[str] = None
+    filter_key: Optional[str] = None
+    standard_name: Optional[str] = None
+    ignore: Optional[bool] = None
+    spec_type: Optional[str] = None
+    aperture: Optional[Union[str, float, int]] = None
+    observer: Optional[str] = None
+    reducer: Optional[str] = None
+    pipeline: Optional[str] = None
+    default: bool = False
+
+    # correction flags and the values that were applied
+    corr_k: Optional[bool] = None
+    corr_av: Optional[bool] = None
+    corr_host: Optional[bool] = None
+    corr_hostav: Optional[bool] = None
+    corr_flux: Optional[bool] = None
+    corr_phot: Optional[bool] = None
+    val_k: Optional[Union[float, int, str]] = None
+    val_av: Optional[Union[float, int, str]] = None
+    val_host: Optional[Union[float, int, str]] = None
+    val_hostav: Optional[Union[float, int, str]] = None
+
+    @model_validator(mode="after")
+    def _array_lengths_match(self):
+        """
+        Every data array must line up with the wavelength grid, otherwise the
+        wavelength/flux correspondence is meaningless.
+        """
+        npoints = len(self.wavelength)
+
+        if npoints == 0:
+            raise ValueError("A spectrum must have at least one wavelength value!")
+
+        for arrname in ["flux", "fluxerr", "raw", "raw_err", "sky", "lamp"]:
+            arr = getattr(self, arrname)
+            if arr is not None and len(arr) != npoints:
+                raise ValueError(
+                    f"{arrname} has {len(arr)} values but wavelength has {npoints}!"
+                    + " These arrays must be parallel."
+                )
+
+        return self
+
+    @model_validator(mode="after")
+    def _set_wave_range(self):
+        """
+        Fill in min_wave/max_wave from the wavelength array if not given. These
+        let the website filter spectra by wavelength without unpacking the whole
+        array.
+        """
+        if self.min_wave is None:
+            self.min_wave = min(self.wavelength)
+
+        if self.max_wave is None:
+            self.max_wave = max(self.wavelength)
 
         return self
 
@@ -305,6 +411,7 @@ class OtterSchema(BaseModel):
     reference_alias: list[ReferenceSchema]
     date_reference: Optional[list[DateSchema]] = None
     photometry: Optional[list[PhotometrySchema]] = None
+    spectra: Optional[list[SpectraSchema]] = None
     filter_alias: Optional[list[FilterSchema]] = None
     host: Optional[list[HostSchema]] = None
 
@@ -312,3 +419,5 @@ class OtterSchema(BaseModel):
     def _verify_filter_alias(self):
         if self.photometry is not None and self.filter_alias is None:
             raise ValueError("filter_alias is needed if photometry is given!")
+
+        return self

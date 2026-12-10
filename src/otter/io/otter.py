@@ -22,6 +22,7 @@ from astropy.table import Table
 from astropy import units as u
 
 from .transient import Transient
+from .spectrum_reader import _spectra_from_manifest
 from ..exceptions import FailedQueryError, OtterLimitationError, TransientMergeError
 from ..util import bibcode_to_hrn, freq_to_obstype, freq_to_band, _DuplicateFilter
 from ..schema import OtterSchema
@@ -283,6 +284,101 @@ class Otter(Database):
         else:
             raise IOError("return_type can only be pandas or astropy")
 
+    def get_spec(
+        self,
+        wave_unit="Angstrom",
+        date_unit="MJD",
+        return_type="pandas",
+        rest_frame=False,
+        regime=None,
+        clean_spectra_kwargs={},
+        **kwargs,
+    ):
+        """
+        Get the spectra of the objects matching the arguments, with all
+        wavelengths converted to the same unit.
+
+        Note the default `return_type` is "pandas", unlike `get_phot`. Each row
+        holds whole `wavelength`, `flux` and `fluxerr` arrays rather than single
+        values, and astropy Tables are awkward with variable-length array cells
+        (`Table.from_pandas` will raise on ragged object columns). Request
+        "astropy" only if every spectrum in the result has the same number of
+        points.
+
+        Flux is NOT converted between unit systems, since f_lambda, f_nu, counts
+        and normalized spectra can not be interconverted from what is stored.
+        Use the `flux_units` column to see what you have.
+
+        Args:
+            wave_unit (astropy.unit.Unit): The unit to convert all wavelengths
+                                           to. Default is Angstrom.
+            date_unit (str): Valid astropy time format for the output dates.
+            return_type (str): "pandas" (the default) or "astropy".
+            rest_frame (bool): If True, de-redshift the wavelengths using each
+                               transient's redshift. Default is False, which
+                               returns the wavelengths as observed.
+            regime (str): If given, only return spectra whose
+                          `wavelength_regime` matches ("uv", "opt", or "ir").
+            clean_spectra_kwargs (dict): Other keyword arguments to pass to
+                                         Transient.clean_spectra.
+            **kwargs: Arguments to pass to Otter.query(), the same ones
+                      `get_phot` accepts (names, coords, radius, minz, maxz,
+                      refs, and so on).
+
+        Returns:
+            One row per spectrum, sorted by transient name then phase.
+
+        Raises:
+            FailedQueryError: When no spectra match the query.
+            IOError: If one of your inputs is incorrect.
+        """
+        warn_filt = _DuplicateFilter()
+        logger.addFilter(warn_filt)
+
+        try:
+            queryres = self.query(hasspec=True, **kwargs)
+
+            dfs = []
+            for transient in queryres:
+                try:
+                    spec = transient.clean_spectra(
+                        wave_unit=wave_unit,
+                        date_unit=date_unit,
+                        rest_frame=rest_frame,
+                        regime=regime,
+                        **clean_spectra_kwargs,
+                    )
+                    dfs.append(spec)
+                except FailedQueryError:
+                    # fine, this transient just has no spectra that survived
+                    # filtering. We check below that at least one object did.
+                    pass
+
+            if len(dfs) == 0:
+                raise FailedQueryError("No spectra found for this query!")
+
+            fullspec = pd.concat(dfs, ignore_index=True)
+
+            sortby = [c for c in ["name", "phase"] if c in fullspec.columns]
+            if len(sortby) > 0:
+                fullspec = fullspec.sort_values(sortby).reset_index(drop=True)
+        finally:
+            logger.removeFilter(warn_filt)
+
+        if return_type == "pandas":
+            return fullspec
+        elif return_type == "astropy":
+            npoints = set(fullspec.npoints)
+            if len(npoints) > 1:
+                raise IOError(
+                    "Can not build an astropy Table from spectra of differing"
+                    + f" lengths (found {sorted(npoints)} points)."
+                    + " Please use return_type='pandas' instead."
+                )
+            return Table.from_pandas(fullspec)
+        else:
+            raise IOError("return_type can only be pandas or astropy")
+
     def load_file(self, filename: str) -> dict:
         """
         Loads an otter JSON file
@@ -347,7 +443,7 @@ class Otter(Database):
             has_radio_phot (bool): if True, only returns transients with radio phot.
             has_uvoir_phot (bool): if True, only returns transients with uvoir phot.
             has_xray_phot (bool): if True, only returns transients with X-ray phot.
-            hasspec (bool): NOT IMPLEMENTED! Will return False for all targets!
+            hasspec (bool): if True, only returns transients which have spectra.
             spec_classed (bool): If True, only returns transients that have been
                                  specotroscopically classified/confirmed
             unambiguous (bool): If True, only returns transients that only have a single
@@ -929,18 +1025,26 @@ class Otter(Database):
     def from_csvs(
         metafile: str,
         photfile: str = None,
+        specfile: str = None,
         local_outpath: Optional[str] = os.path.join(os.getcwd(), "private-data"),
         db: Otter = None,
     ) -> Otter:
         """
-        Converts private metadata and photometry csvs to an Otter object stored
-        *locally* so you don't need to worry about accidentally uploading them to the
-        real Otter database.
+        Converts private metadata, photometry, and spectra csvs to an Otter object
+        stored *locally* so you don't need to worry about accidentally uploading them
+        to the real Otter database.
 
         Args:
             metafile (str) : String filepath or string io csv object of the csv metadata
             photfile (str) : String filepath or string io csv object of the csv
                                           photometry
+            specfile (str) : String filepath or string io csv object of a csv
+                             *manifest* of spectrum files. Unlike the photometry
+                             file, this does not contain the data itself; each row
+                             points at a FITS or ASCII spectrum on disk which is
+                             read with `otter.read_spectrum_file`. See
+                             `otter.io.spectrum_reader._spectra_from_manifest`
+                             for the recognized columns.
             local_outpath (str) : The outpath to write the OTTER json files to
             db (Otter) : An Otter instance to add the local_outpath to for querying.
                          This keyword can be useful if you have special permission for
@@ -1004,6 +1108,28 @@ class Otter(Database):
             phot["band_eff_wave_unit"] = str(wave_eff_unit)
             phot["band_eff_freq"] = freq_eff
             phot["band_eff_freq_unit"] = str(freq_eff_unit)
+
+        # read the spectra, if a manifest was given. This deliberately does NOT
+        # get merged into `data` below: a spectrum is a ~1000 element array, and
+        # putting it in a dataframe column that then goes through pd.merge would
+        # duplicate every array once per photometry row. Instead keep a mapping
+        # of name -> list of spectrum dicts and attach it inside the groupby.
+        spectra_by_name = {}
+        if specfile is not None:
+            spectra_by_name = _spectra_from_manifest(specfile)
+
+            # the json is emitted by grouping over the metadata, so a spectrum
+            # whose name has no metadata row would be dropped on the floor
+            # without ever saying so. Be loud about it instead.
+            orphans = set(spectra_by_name) - set(meta.name.astype(str).str.strip())
+            if len(orphans) > 0:
+                logger.warning(
+                    f"""
+                These names appear in the spectra manifest but not in the
+                metadata file, so their spectra will NOT be written: {orphans}.
+                Add a metadata row for each one.
+                """
+                )
 
         if not os.path.exists(local_outpath):
             os.makedirs(local_outpath)
@@ -1548,9 +1674,27 @@ class Otter(Database):
 
                     json["filter_alias"].append(filter_alias_dict)
 
+            # spectra, read from the manifest further up. These are already in
+            # the schema's shape, so all that is left is to attach them and
+            # collect their references.
+            spec_sources = []
+            these_spectra = spectra_by_name.get(name, [])
+            if len(these_spectra) > 0:
+                json["spectra"] = these_spectra
+                for spectrum in these_spectra:
+                    refs = spectrum.get("reference", [])
+                    if isinstance(refs, str):
+                        refs = [refs]
+                    for ref in refs:
+                        if ref not in spec_sources:
+                            spec_sources.append(ref)
+
             # reference alias
             # gather all the bibcodes
             all_bibcodes = [tde.coord_bibcode[0]] + phot_sources
+            for src in spec_sources:
+                if src not in all_bibcodes:
+                    all_bibcodes.append(src)
             if (
                 "redshift_bibcode" in tde
                 and tde.redshift_bibcode[0] not in all_bibcodes

@@ -6,11 +6,29 @@ from otter.schema import (
     CoordinateSchema,
     DistanceSchema,
     PhotometrySchema,
+    SpectraSchema,
     HostSchema,
     OtterSchema,
 )
 from pydantic import ValidationError
 import pytest
+
+
+def _spectrum(**overrides):
+    """
+    A minimal valid spectrum, with any keyword overridden for the test at hand
+    """
+    case = dict(
+        reference="foo",
+        wavelength=[4000.0, 5000.0, 6000.0],
+        wavelength_units="Angstrom",
+        flux=[1.0e-16, 2.0e-16, 1.5e-16],
+        flux_units="erg/s/cm2/Angstrom",
+        date=58000.0,
+        date_format="mjd",
+    )
+    case.update(overrides)
+    return case
 
 
 def test_coordinate_validator():
@@ -105,6 +123,101 @@ def test_photometry_validators():
 
     with pytest.raises(ValueError):
         PhotometrySchema(**case2)
+
+
+def test_spectra_required_keys():
+    """
+    The data arrays, their units, and the date are all required
+    """
+    SpectraSchema(**_spectrum())
+
+    for required in [
+        "reference",
+        "wavelength",
+        "wavelength_units",
+        "flux",
+        "flux_units",
+        "date",
+        "date_format",
+    ]:
+        case = _spectrum()
+        del case[required]
+        with pytest.raises(ValidationError):
+            SpectraSchema(**case)
+
+
+def test_spectra_array_lengths_must_match():
+    """
+    wavelength[i] has to correspond to flux[i], so a length mismatch in any of
+    the parallel arrays is an error rather than something we silently accept
+    """
+    with pytest.raises(ValidationError):
+        SpectraSchema(**_spectrum(flux=[1.0, 2.0]))
+
+    for arrname in ["fluxerr", "raw", "raw_err", "sky", "lamp"]:
+        with pytest.raises(ValidationError):
+            SpectraSchema(**_spectrum(**{arrname: [1.0, 2.0]}))
+
+        # but the right length is fine
+        SpectraSchema(**_spectrum(**{arrname: [1.0, 2.0, 3.0]}))
+
+    # and an empty spectrum is meaningless
+    with pytest.raises(ValidationError):
+        SpectraSchema(**_spectrum(wavelength=[], flux=[]))
+
+
+def test_spectra_wave_range_autofilled():
+    """
+    min_wave/max_wave should be derived from the array when not given, so the
+    website can filter on wavelength without unpacking the whole spectrum
+    """
+    spec = SpectraSchema(**_spectrum())
+    assert spec.min_wave == 4000.0
+    assert spec.max_wave == 6000.0
+
+    # an explicitly provided range is respected
+    spec = SpectraSchema(**_spectrum(min_wave=1.0, max_wave=2.0))
+    assert spec.min_wave == 1.0
+    assert spec.max_wave == 2.0
+
+
+def test_spectra_unit_provenance_is_optional_but_preserved():
+    """
+    We track how the wavelength units were determined so that the vetting page
+    can flag inferred units for a human to confirm
+    """
+    spec = SpectraSchema(**_spectrum())
+    assert spec.wavelength_units_origin is None
+
+    spec = SpectraSchema(
+        **_spectrum(wavelength_units_origin="inferred", wavelength_regime="opt")
+    )
+    assert spec.wavelength_units_origin == "inferred"
+    assert spec.wavelength_regime == "opt"
+
+
+def test_otter_schema_accepts_spectra():
+    """
+    Spectra should validate as part of a whole transient document, and unlike
+    photometry they should NOT require a filter_alias
+    """
+    case = dict(
+        name=dict(default_name="foo", alias=[dict(value="foo", reference="foo")]),
+        coordinate=[
+            dict(ra=1, dec=1, ra_units="deg", dec_units="deg", reference="foo")
+        ],
+        spectra=[_spectrum()],
+        reference_alias=[{"name": "foo", "human_readable_name": "foo"}],
+    )
+
+    validated = OtterSchema(**case)
+    assert len(validated.spectra) == 1
+    assert validated.spectra[0].wavelength_units == "Angstrom"
+
+    # a bad spectrum inside an otherwise valid document should still fail
+    case["spectra"] = [_spectrum(flux=[1.0])]
+    with pytest.raises(ValidationError):
+        OtterSchema(**case)
 
 
 def test_host_validator():
