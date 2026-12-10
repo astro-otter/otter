@@ -125,7 +125,7 @@ def test_blackbody_integrates_to_stefan_boltzmann():
     """Integral of L_lambda over all wavelengths must equal 4 pi R^2 sigma T^4."""
     r, t = 3e15, 2e4
     wl = np.logspace(1, 7, 200000)  # 10 A to 1 mm
-    l_num = np.trapezoid(blackbody_lambda(wl, r / 1e15, t / 1e4), wl)
+    l_num = np.trapz(blackbody_lambda(wl, r / 1e15, t / 1e4), wl)
     l_true = 4 * np.pi * r**2 * SIGMA_SB * t**4
     assert l_num == pytest.approx(l_true, rel=1e-3)
 
