@@ -44,6 +44,22 @@ def _vega_spectrum():
     return SourceSpectrum.from_vega()
 
 
+def _without_enabled_equivalencies(func):
+    """
+    Run func with astropy's globally enabled equivalencies turned off.
+
+    Importing astropy.cosmology globally enables a redshift equivalency, and with
+    that enabled astropy can no longer convert to function units like mag(AB).
+    """
+
+    @functools.wraps(func)
+    def wrapper(*args, **kwargs):
+        with u.set_enabled_equivalencies([]):
+            return func(*args, **kwargs)
+
+    return wrapper
+
+
 class Transient(MutableMapping):
     def __init__(self, d={}, name=None):
         """
@@ -511,6 +527,7 @@ class Transient(MutableMapping):
 
         return coordin
 
+    @_without_enabled_equivalencies
     def clean_photometry(
         self,
         flux_unit: u.Unit = "mag(AB)",
