@@ -168,4 +168,4 @@ ipac
 otter-test
 reference_map_local.json
 tests/from-csvs-out*
-.DS_Store
+*.DS_Store
