@@ -2,6 +2,22 @@
 
 <!-- version list -->
 
+## v1.7.0 (2026-12-11)
+
+### Bug Fixes
+
+- Added host extinction functionality
+  ([`9e30ab1`](https://github.com/astro-otter/otter/commit/9e30ab1977ec87740f9854b5b06e0ea5c35db934))
+
+- Changing np.trapezoid to np.trapz in testing
+  ([`9e30ab1`](https://github.com/astro-otter/otter/commit/9e30ab1977ec87740f9854b5b06e0ea5c35db934))
+
+### Features
+
+- Blackbody fitting optical+UV SEDs
+  ([`9e30ab1`](https://github.com/astro-otter/otter/commit/9e30ab1977ec87740f9854b5b06e0ea5c35db934))
+
+
 ## v1.6.1 (2026-12-11)
 
 ### Bug Fixes
