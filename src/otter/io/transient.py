@@ -370,6 +370,30 @@ class Transient(MutableMapping):
         else:
             return float(default["value"])  # cast the redshift to a float
 
+    def get_luminosity_distance(self, cosmology=None) -> u.Quantity | None:
+            """
+            Get the luminosity distance.
+
+            Args:
+                cosmology (astropy.cosmology.Cosmology): cosmology used to convert the
+                    redshift to a distance. Defaults to astropy's Planck18.
+
+            Returns:
+                astropy Quantity of the luminosity distance in Mpc, or None if there is
+                not a redshift.
+            """
+            if "distance" not in self:
+                return None
+            
+            z = self.get_redshift()
+            if z is None:
+                return None
+
+            if cosmology is None:
+                from astropy.cosmology import Planck18 as cosmology
+
+            return cosmology.luminosity_distance(z).to(u.Mpc)
+
     def get_classification(self) -> tuple(str, float, list):
         """
         Get the default classification of this Transient.
@@ -471,6 +495,77 @@ class Transient(MutableMapping):
         coord = self.get_skycoord()
         return DataFinder(
             coord.ra.deg, coord.dec.deg, "deg", "deg", name=self.default_name
+        )
+
+    def fit_blackbody(
+        self,
+        cosmology=None,
+        epoch_tol: float = 1.0,
+        min_points: int = 3,
+        min_filters: int = 3,
+        date_range: tuple | None = None,
+        phot_kwargs: dict | None = None,
+        **fit_kwargs,) -> pd.DataFrame:
+        """
+        Fit a single-temperature blackbody to the UV/optical/IR photometry of this
+        transient, one fit per epoch.
+
+        Args:
+            cosmology (astropy.cosmology.Cosmology): cosmology for converting the
+                redshift to a luminosity distance. Defaults to Planck18.
+            use_stored_distance (bool): If True (default), use a stored luminosity
+                distance when there is one instead of computing it from redshift.
+            epoch_tol (float): max gap (days) between points in the same epoch
+            min_points (int): minimum number of points needed to fit an epoch
+            min_filters (int): minimum number of distinct filters needed
+            date_range (tuple): (min, max) MJD to fit
+            phot_kwargs (dict): overrides for clean_photometry
+            **fit_kwargs: passed to otter blackbody.fit_blackbody (e.g. p0, bounds)
+
+        Returns:
+            A pandas DataFrame with one row per epoch: date, T, R, L and their
+            uncertainties (K, cm, erg/s), chi2 and the filters used.
+        """
+        try:
+            from .blackbody import fit_blackbody_epochs
+        except ModuleNotFoundError as exc:
+            raise OtterLimitationError(
+                "Please re-install OTTER with all dependencies to use blackbody "
+                + "fitting!"
+            ) from exc
+
+        phot_kwargs = {
+            "flux_unit": "erg/(s cm2 AA)",
+            "wave_unit": "AA",
+            "date_unit": "MJD",
+            "obs_type": "uvoir",
+        } | (phot_kwargs or {})
+        phot = self.clean_photometry(**phot_kwargs)
+        phot = phot[~phot.upperlimit.astype(bool)]
+
+        d_l = self.get_luminosity_distance(cosmology=cosmology)
+        if d_l is None:
+            raise OtterLimitationError(
+                f"{self.default_name} has no redshift, so a blackbody can not be fit!"
+            )
+
+        z = self.get_redshift() if "distance" in self else None
+
+        if z is None and d_l is None:
+            raise OtterLimitationError(
+                f"{self.default_name} has no redshift or luminosity distance, so "
+                + "a blackbody can not be fit!"
+            )
+
+        return fit_blackbody_epochs(
+            phot,
+            z=z if z is not None else 0.0,
+            d_l=d_l.to(u.cm).value,
+            epoch_tol=epoch_tol,
+            min_points=min_points,
+            min_filters=min_filters,
+            date_range=date_range,
+            **fit_kwargs,
         )
 
     def _get_default(self, key, filt=None):
