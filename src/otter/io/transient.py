@@ -7,6 +7,7 @@ from __future__ import annotations
 import warnings
 from copy import deepcopy
 import re
+import json
 import functools
 from collections.abc import MutableMapping
 from typing import Callable
@@ -41,6 +42,22 @@ def _vega_spectrum():
     from synphot.spectrum import SourceSpectrum
 
     return SourceSpectrum.from_vega()
+
+
+def _without_enabled_equivalencies(func):
+    """
+    Run func with astropy's globally enabled equivalencies turned off.
+
+    Importing astropy.cosmology globally enables a redshift equivalency, and with
+    that enabled astropy can no longer convert to function units like mag(AB).
+    """
+
+    @functools.wraps(func)
+    def wrapper(*args, **kwargs):
+        with u.set_enabled_equivalencies([]):
+            return func(*args, **kwargs)
+
+    return wrapper
 
 
 class Transient(MutableMapping):
@@ -605,6 +622,7 @@ class Transient(MutableMapping):
 
         return coordin
 
+    @_without_enabled_equivalencies
     def clean_photometry(
         self,
         flux_unit: u.Unit = "mag(AB)",
@@ -706,7 +724,8 @@ class Transient(MutableMapping):
         for item in self["photometry"]:
             max_len = 0
             for key, val in item.items():
-                if isinstance(val, list) and key != "reference":
+                # reference and provenance are dataset-level, not per-row
+                if isinstance(val, list) and key not in ("reference", "provenance"):
                     max_len = max(max_len, len(val))
 
             for key, val in item.items():
@@ -1632,6 +1651,17 @@ class Transient(MutableMapping):
         line1 = [{"value": k, "reference": t1map[k]} for k in int1]
         line2 = [{"value": k, "reference": t2map[k]} for k in int2]
         bothlines = [{"value": k, "reference": t1map[k] + t2map[k]} for k in inboth]
+
+        # carry over any provenance on the aliases
+        t1prov = {v["value"]: v.get("provenance") for v in t1[key]["alias"]}
+        t2prov = {v["value"]: v.get("provenance") for v in t2[key]["alias"]}
+        for line in line1 + line2 + bothlines:
+            prov = _merge_provenance(
+                t1prov.get(line["value"]), t2prov.get(line["value"])
+            )
+            if prov is not None:
+                line["provenance"] = prov
+
         out[key]["alias"] = line2 + line1 + bothlines
 
     def _merge_filter_alias(t1, t2, out):  # noqa: N805
@@ -1670,43 +1700,25 @@ class Transient(MutableMapping):
     def _merge_photometry(t1, t2, out):  # noqa: N805
         """
         Combine photometry sources
+
+        A dataset in t2 is merged row-by-row into the dataset in t1 that has the
+        same reference, obs_type, and telescope. Rows that are already present are
+        not duplicated. Datasets without a match are appended.
         """
 
         key = "photometry"
 
         out[key] = deepcopy(t1[key])
-        refs = []  # np.array([d["reference"] for d in out[key]])
-        # merge_dups = lambda val: np.sum(val) if np.any(val.isna()) else val.iloc[0]
-        for val in out[key]:
-            if isinstance(val, list):
-                refs += val
-            elif isinstance(val, np.ndarray):
-                refs += list(val)
-            else:
-                refs.append(val)
+        keys = [_phot_dataset_key(ds) for ds in out[key]]
 
         for val in t2[key]:
-            # first check if t2's reference is in out
-            if val["reference"] not in refs:
-                # it's not here so we can just append the new photometry!
-                out[key].append(val)
+            k = _phot_dataset_key(val)
+            if k not in keys:
+                out[key].append(deepcopy(val))
+                keys.append(k)
             else:
-                # we need to merge it with other photometry
-                i1 = np.where(val["reference"] == refs)[0][0]
-                df1 = pd.DataFrame(out[key][i1])
-                df2 = pd.DataFrame(val)
-
-                # only substitute in values that are nan in df1 or new
-                # the combined keys of the two
-                mergeon = list(set(df1.keys()) & set(df2.keys()))
-                df = df1.merge(df2, on=mergeon, how="outer")
-                # convert to a dictionary
-                newdict = df.reset_index().to_dict(orient="list")
-                del newdict["index"]
-
-                newdict["reference"] = newdict["reference"][0]
-
-                out[key][i1] = newdict  # replace the dictionary at i1 with the new dict
+                i1 = keys.index(k)
+                out[key][i1] = _merge_phot_datasets(out[key][i1], val)
 
     def _merge_class(t1, t2, out):  # noqa: N805
         """
@@ -1737,6 +1749,12 @@ class Transient(MutableMapping):
                     np.unique(out[key][subkey][i]["reference"] + item["reference"])
                 )
                 out[key][subkey][i]["reference"] = newdata
+
+                prov = _merge_provenance(
+                    out[key][subkey][i].get("provenance"), item.get("provenance")
+                )
+                if prov is not None:
+                    out[key][subkey][i]["provenance"] = prov
 
             else:
                 out[key][subkey].append(item)
@@ -1847,20 +1865,26 @@ class Transient(MutableMapping):
             # that we deem to be duplicates. This solution to do this quickly is from
             # https://stackoverflow.com/questions/36271413/ \
             # pandas-merge-nearly-duplicate-rows-based-on-column-value
+            # provenance is combined across duplicates, not used to find them
+            prov = None
+            if "provenance" in merged_with_dups:
+                prov = merged_with_dups.pop("provenance").tolist()
+
             if merge_subkeys is None:
                 merge_subkeys = merged_with_dups.columns.tolist()
                 merge_subkeys.remove("reference")
             else:
-                for k in merge_subkeys:
-                    if k not in merged_with_dups:
-                        merge_subkeys.remove(k)
+                merge_subkeys = [k for k in merge_subkeys if k in merged_with_dups]
 
-            merged = (
-                merged_with_dups.astype(str)
-                .groupby(merge_subkeys, dropna=False)["reference"]
-                .apply(lambda x: x.sum())
-                .reset_index()
-            )
+            merged_with_dups["_row"] = range(len(merged_with_dups))
+            grouped = merged_with_dups.astype(str).groupby(merge_subkeys, dropna=False)
+            merged = grouped["reference"].apply(lambda x: x.sum()).reset_index()
+
+            if prov is not None:
+                rows = grouped["_row"].apply(list).tolist()
+                merged["provenance"] = [
+                    _merge_provenance_many([prov[int(i)] for i in r]) for r in rows
+                ]
 
             # then we have to turn the merged reference strings into a string list
             merged["reference"] = merged.reference.str.replace("][", ",")
@@ -1902,6 +1926,133 @@ class Transient(MutableMapping):
             outdict_cleaned = [{**x[i]} for i, x in outdict.stack().groupby(level=0)]
 
             out[key] = outdict_cleaned
+
+
+def _as_tuple(v):
+    """
+    Normalize a scalar-or-list dataset value into a sorted tuple of unique values
+    """
+    if v is None:
+        return ()
+    if not isinstance(v, (list, tuple, np.ndarray)):
+        v = [v]
+    return tuple(sorted({str(x) for x in v if x is not None}))
+
+
+def _phot_dataset_key(ds):
+    """
+    The key used to decide if two photometry datasets describe the same data
+    """
+    return (
+        _as_tuple(ds.get("reference")),
+        _as_tuple(ds.get("obs_type")),
+        _as_tuple(ds.get("telescope")),
+    )
+
+
+def _is_row_field(v, n):
+    if isinstance(v, (list, np.ndarray)):
+        return len(v) == n
+    if isinstance(v, dict):
+        return len(v) > 0 and all(
+            isinstance(x, (list, np.ndarray)) and len(x) == n for x in v.values()
+        )
+    return False
+
+
+def _merge_phot_datasets(ds1, ds2):
+    """
+    Merge two photometry datasets row-by-row, keeping rows in ds1 order and then
+    appending rows from ds2 that are not already in ds1.
+
+    Dataset-level fields (e.g. a scalar raw_units) that agree stay scalar; ones
+    that disagree are expanded into per-row lists. "provenance" is combined
+    as the union of both datasets' provenance entries.
+    """
+
+    n1, n2 = len(ds1["raw"]), len(ds2["raw"])
+    special = {"reference", "provenance"}
+    allkeys = [k for k in dict.fromkeys(list(ds1) + list(ds2)) if k not in special]
+
+    scalar, perrow = {}, []
+    for k in allkeys:
+        v1, v2 = ds1.get(k), ds2.get(k)
+        if not _is_row_field(v1, n1) and not _is_row_field(v2, n2) and v1 == v2:
+            scalar[k] = deepcopy(v1)
+        else:
+            perrow.append(k)
+
+    def _rows(ds, n):
+        rows = []
+        for i in range(n):
+            row = {}
+            for k in perrow:
+                v = ds.get(k)
+                if isinstance(v, dict) and _is_row_field(v, n):
+                    row[k] = {sk: sv[i] for sk, sv in v.items()}
+                elif _is_row_field(v, n):
+                    row[k] = v[i]
+                else:
+                    row[k] = deepcopy(v)
+            rows.append(row)
+        return rows
+
+    def _hash(row):
+        return json.dumps(row, sort_keys=True, default=str)
+
+    rows = _rows(ds1, n1)
+    seen = {_hash(r) for r in rows}
+    for r in _rows(ds2, n2):
+        h = _hash(r)
+        if h not in seen:
+            rows.append(r)
+            seen.add(h)
+
+    merged = {"reference": deepcopy(ds1["reference"])}
+    for k in allkeys:
+        if k in scalar:
+            if scalar[k] is not None or k in ds1:
+                merged[k] = scalar[k]
+            continue
+        vals = [r[k] for r in rows]
+        if any(isinstance(v, dict) for v in vals):
+            subkeys = dict.fromkeys(sk for v in vals if v for sk in v)
+            merged[k] = {sk: [(v or {}).get(sk) for v in vals] for sk in subkeys}
+        else:
+            merged[k] = vals
+
+    prov = _merge_provenance(ds1.get("provenance"), ds2.get("provenance"))
+    if prov is not None:
+        merged["provenance"] = prov
+
+    return merged
+
+
+def _merge_provenance_many(provs):
+    """
+    Union a list of provenance lists (entries may be missing/NaN); NaN if all empty
+    """
+    out = None
+    for p in provs:
+        if isinstance(p, list):
+            out = _merge_provenance(out, p)
+    return out if out is not None else np.nan
+
+
+def _merge_provenance(p1, p2):
+    """
+    Union two provenance lists, dropping exact duplicates and keeping order
+    """
+
+    if p1 is None and p2 is None:
+        return None
+    out, seen = [], set()
+    for entry in (p1 or []) + (p2 or []):
+        h = json.dumps(entry, sort_keys=True, default=str)
+        if h not in seen:
+            out.append(deepcopy(entry))
+            seen.add(h)
+    return out
 
 
 def _fuzzy_class_root(s):

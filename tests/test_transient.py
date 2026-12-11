@@ -10,6 +10,7 @@ from otter import Transient, Host
 from otter.exceptions import OtterLimitationError
 from astropy.coordinates import SkyCoord
 from astropy.time import Time
+import astropy.units as u
 import pandas as pd
 
 
@@ -315,6 +316,22 @@ def test_clean_photometry():
     assert len(phot_non_default.obs_type.unique()) == 1, msg
     assert phot_non_default.obs_type.iloc[0] == "radio", msg
     assert np.isclose(phot_non_default.converted_flux.iloc[0], 2.69e3), msg
+
+
+def test_clean_photometry_with_enabled_equivalencies():
+    """
+    Globally enabled astropy equivalencies (e.g. the redshift one that
+    importing astropy.cosmology turns on) used to make clean_photometry
+    silently drop all of the X-ray count data
+    """
+    t = Transient(generate_test_json())
+    n_expected = len(t.clean_photometry())
+
+    with u.add_enabled_equivalencies(u.dimensionless_angles()):
+        phot = t.clean_photometry()
+
+    assert "xray" in phot["obs_type"].unique()
+    assert len(phot) == n_expected
 
 
 @pytest.mark.skip(
