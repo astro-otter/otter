@@ -54,6 +54,15 @@ class OtterNotImplementedError(Exception):
         return "Not yet implemented! Please consider contributing on our GitHub!"
 
 
+class SpectrumReadError(ValueError):
+    """
+    Thrown when a spectrum file cannot be parsed into wavelength and flux
+    arrays. The message should tell the uploader what to fix about their file.
+    """
+
+    pass
+
+
 class MissingEnvVarError(Exception):
     """
     Thrown when the querying code expects an Environment variable and doesn't get one

@@ -60,6 +60,120 @@ def wave_to_obstype(wave_eff):
         return "xray"
 
 
+class AmbiguousWavelengthUnitError(Exception):
+    """
+    Raised when the wavelength units of an uploaded spectrum can not be pinned
+    down to a single candidate. We would rather refuse to guess than silently
+    mislabel a spectrum.
+    """
+
+    def __init__(self, msg, candidates=None):
+        super().__init__(msg)
+        self.candidates = candidates or []
+
+
+def infer_wavelength_units(wavelength, regime=None, candidates=None):
+    """
+    Infer the wavelength units of a spectrum from the numeric range of its
+    wavelength array.
+
+    ASCII spectra usually arrive with no unit information at all, so we have to
+    work out whether the numbers are Angstroms, nanometers, or microns. Since
+    these differ by factors of 10 or more, the blue end of the spectrum is
+    usually decisive once you know roughly which regime you are in. Passing the
+    `regime` is what makes this reliable: without it, a range like 3800-9200 is
+    equally consistent with Angstroms in the optical and nm in the mid-IR, and
+    this function will refuse to choose.
+
+    This function never guesses between two plausible options. If more than one
+    candidate unit is consistent with the data it raises, so the caller can go
+    back and ask the uploader instead of writing a wrong unit into the catalog.
+
+    Args:
+        wavelength (list[float]): The wavelength values from the file. Only the
+                                  min and max are used.
+        regime (str): One of "uv", "opt"/"optical", or "ir". Optional, but
+                      strongly recommended, since without it many ranges are
+                      genuinely ambiguous and will raise.
+        candidates (list[str]): Candidate astropy unit strings to consider.
+                                Defaults to Angstrom, nm, and micron.
+
+    Returns:
+        A tuple of (unit_string, confidence) where confidence is "certain" if a
+        regime was supplied, or "probable" if it was inferred across the whole
+        UVOIR range without one.
+
+    Raises:
+        AmbiguousWavelengthUnitError: If zero or more than one candidate unit is
+                                      consistent with the data.
+    """
+    if len(wavelength) == 0:
+        raise ValueError("Cannot infer units from an empty wavelength array!")
+
+    if candidates is None:
+        candidates = list(WAVELENGTH_UNIT_TO_NM)
+
+    wmin = float(min(wavelength))
+    wmax = float(max(wavelength))
+
+    if wmin <= 0:
+        raise ValueError(
+            f"Wavelength values must be positive, got a minimum of {wmin}!"
+        )
+
+    # work out which anchor window the blue end is allowed to land in
+    if regime is None:
+        windows = [
+            (UVOIR_ANCHOR_RANGES["uv"][0], UVOIR_ANCHOR_RANGES["ir"][1]),
+        ]
+        regime_desc = "UVOIR"
+        confidence = "probable"
+    else:
+        key = str(regime).strip().lower()
+        key = {"optical": "opt", "o": "opt", "infrared": "ir"}.get(key, key)
+        if key not in UVOIR_ANCHOR_RANGES:
+            raise ValueError(
+                f"Unknown wavelength regime {regime!r}!"
+                + f" Please use one of {sorted(UVOIR_ANCHOR_RANGES)}."
+            )
+        windows = [UVOIR_ANCHOR_RANGES[key]]
+        regime_desc = key
+        confidence = "certain"
+
+    # A candidate fits if converting the blue end into nm lands it inside the
+    # anchor window, and the red end stays below the global sanity cap.
+    fits = []
+    for unit in candidates:
+        to_nm = WAVELENGTH_UNIT_TO_NM[unit]
+        nm_min, nm_max = wmin * to_nm, wmax * to_nm
+
+        if nm_max > MAX_PLAUSIBLE_WAVELENGTH_NM:
+            continue
+
+        for low, high in windows:
+            if low <= nm_min <= high:
+                fits.append(unit)
+                break
+
+    if len(fits) == 1:
+        return fits[0], confidence
+
+    if len(fits) == 0:
+        raise AmbiguousWavelengthUnitError(
+            f"No known wavelength unit puts this spectrum ({wmin:g} to {wmax:g})"
+            + f" in the {regime_desc} range."
+            + " Please check the file and specify the units explicitly.",
+            candidates=[],
+        )
+
+    raise AmbiguousWavelengthUnitError(
+        f"This spectrum ({wmin:g} to {wmax:g}) is consistent with more than one"
+        + f" wavelength unit: {', '.join(fits)}."
+        + " Please specify the wavelength regime or the units explicitly.",
+        candidates=fits,
+    )
+
+
 def clean_schema(schema):
     """
     Clean out Nones and empty lists from the given subschema
@@ -243,6 +357,43 @@ def freqlist_to_band(
 
 """
 Then the constants and dictionary mappings used throughout
+"""
+
+# Conversion factors from a candidate wavelength unit to nanometers. These are
+# the units that 1D spectra realistically show up in; `infer_wavelength_units`
+# uses them to work out which one an unlabelled ASCII file is using.
+WAVELENGTH_UNIT_TO_NM = {
+    "Angstrom": 0.1,
+    "nm": 1.0,
+    "micron": 1000.0,
+}
+"""
+Candidate wavelength units for 1D spectra, mapped to their value in nanometers.
+"""
+
+# Wavelength windows in NANOMETERS that the BLUE END (minimum wavelength) of a
+# spectrum should fall into for each UVOIR regime.
+#
+# We anchor on the minimum rather than requiring the whole range to fit, because
+# real spectra are often very broad (X-shooter covers 300-2480nm in one go) and
+# would not fit inside any narrow window. Each window below deliberately spans
+# less than a factor of 10, which is what makes the inference work at all: since
+# Angstroms, nm, and microns differ by factors of 10 or more, at most one of them
+# can place the blue end inside a given window.
+UVOIR_ANCHOR_RANGES = {
+    "uv": (90.0, 400.0),
+    "opt": (300.0, 1100.0),
+    "ir": (900.0, 8000.0),
+}
+"""
+Plausible ranges in nm for the blue end of a spectrum in the UV, optical, and IR
+regimes. Used to sanity check and infer the units of uploaded spectra.
+"""
+
+MAX_PLAUSIBLE_WAVELENGTH_NM = 60000.0
+"""
+A loose upper bound in nm on the red end of any spectrum OTTER expects to store.
+Used only to reject nonsense, not to discriminate between units.
 """
 
 # gives the effective wavelength for each filter given

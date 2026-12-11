@@ -7,7 +7,9 @@ are more complex and require additional tests.
 import pytest
 import numpy as np
 from otter import Transient, Host
-from otter.exceptions import OtterLimitationError
+from otter.exceptions import (
+    OtterLimitationError,
+)
 from astropy.coordinates import SkyCoord
 from astropy.time import Time
 import astropy.units as u
@@ -359,6 +361,126 @@ def test_get_wiserep_spec():
     assert isinstance(meta, pd.DataFrame)
     assert isinstance(res, dict)
     assert isinstance(res[0], pd.DataFrame)
+
+
+def _test_spectrum(reference="foo", date=58000.0, wave=None, telescope="MMT"):
+    """
+    A minimal spectrum for the merge tests
+    """
+    if wave is None:
+        wave = [4000.0, 5000.0, 6000.0]
+
+    return {
+        "reference": reference,
+        "wavelength": list(wave),
+        "wavelength_units": "Angstrom",
+        "flux": [1.0] * len(wave),
+        "flux_units": "erg/s/cm2/Angstrom",
+        "date": date,
+        "date_format": "mjd",
+        "telescope": telescope,
+        "instrument": "Blue Channel",
+    }
+
+
+def _transient_with_spectra(spectra):
+    """
+    Wrap spectra in an otherwise minimal transient that can be merged. The two
+    transients have to be at the same coordinate to pass the 10" check in
+    Transient.__add__.
+    """
+    t = Transient(generate_test_json())
+
+    for key in ["photometry", "filter_alias", "host", "distance", "date_reference"]:
+        if key in t:
+            del t[key]
+
+    t["spectra"] = spectra
+    return t
+
+
+def test_merge_spectra_dedupes_and_unions_references():
+    """
+    Merging the same spectrum from two different papers should give one spectrum
+    citing both, not two copies of the same data.
+    """
+    t1 = _transient_with_spectra([_test_spectrum(reference="A")])
+    t2 = _transient_with_spectra([_test_spectrum(reference="B")])
+
+    merged = t1 + t2
+
+    assert len(merged["spectra"]) == 1
+    assert merged["spectra"][0]["reference"] == ["A", "B"]
+
+    # and the original must not have been mutated
+    assert t1["spectra"][0]["reference"] == "A"
+
+
+def test_merge_spectra_keeps_distinct_spectra():
+    """
+    Spectra that differ in date, wavelength coverage, or telescope are genuinely
+    different observations and all have to be kept.
+    """
+    base = _test_spectrum(reference="A")
+
+    distinct = [
+        _test_spectrum(reference="B", date=58100.0),
+        _test_spectrum(reference="B", wave=[4000.0, 5000.0, 8000.0]),
+        _test_spectrum(reference="B", telescope="Keck"),
+    ]
+
+    for other in distinct:
+        merged = _transient_with_spectra([base]) + _transient_with_spectra([other])
+        assert len(merged["spectra"]) == 2
+
+
+def test_merge_spectra_is_idempotent():
+    """
+    Merging a transient with an identical copy of itself should be a no-op, which
+    is what happens when the same dataset gets uploaded twice.
+
+    Note this never reaches `_merge_spectra`: `__add__` short circuits on
+    `self[key] == other[key]` and deep copies the list straight through, so the
+    references stay in whatever form they were stored in. That is the no-op the
+    docstring asks for, so we assert the spectra are unchanged rather than
+    expecting the list normalization that only the union path applies.
+    """
+    spectra = [_test_spectrum(reference="A"), _test_spectrum(reference="A", date=58100)]
+
+    merged = _transient_with_spectra(spectra) + _transient_with_spectra(spectra)
+
+    assert len(merged["spectra"]) == 2
+    for spec in merged["spectra"]:
+        assert spec["reference"] == "A"
+
+    assert merged["spectra"] == spectra
+
+    # the no-op has to be a copy, not the same object, or a later merge would
+    # mutate the input transient
+    assert merged["spectra"] is not spectra
+
+
+def test_merge_one_sided_spectra():
+    """
+    If only one of the two transients has spectra, the key should survive the
+    merge untouched. This is the case that matters for vetting, where a new
+    spectrum is approved onto an existing transient that has none.
+    """
+    t1 = _transient_with_spectra([_test_spectrum(reference="A")])
+
+    t2 = Transient(generate_test_json())
+    for key in ["photometry", "filter_alias", "host", "distance", "date_reference"]:
+        if key in t2:
+            del t2[key]
+
+    assert "spectra" not in t2
+
+    merged = t1 + t2
+    assert len(merged["spectra"]) == 1
+
+    # and in the other direction
+    merged = t2 + t1
+    assert len(merged["spectra"]) == 1
 
 
 # a test json file
