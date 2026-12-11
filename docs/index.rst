@@ -15,4 +15,5 @@ Welcome to the OTTER API documentation!
    schema
    examples
    source
+   mcp
    rest-api
