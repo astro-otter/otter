@@ -60,6 +60,22 @@ def _without_enabled_equivalencies(func):
     return wrapper
 
 
+def _propagate_flux_err(f_out, y_in, dy_in, in_is_log, out_is_log):
+    """
+    First-order propagation of the uncertainty dy_in on y_in to the converted
+    value f_out, where input/output may each be a magnitude (log unit) or a flux.
+    """
+    k = 2.5 / np.log(10)  # dm = k * dF/F
+    f_out = np.asarray(f_out)
+    if in_is_log and out_is_log:  # mag -> mag
+        return np.abs(dy_in) * np.ones_like(f_out)
+    if in_is_log:  # mag -> flux
+        return np.abs(f_out) * np.abs(dy_in) / k
+    if out_is_log:  # flux -> mag
+        return k * np.abs(dy_in / y_in) * np.ones_like(f_out)
+    return np.abs(f_out) * np.abs(dy_in / y_in)  # flux -> flux
+
+
 class Transient(MutableMapping):
     def __init__(self, d={}, name=None):
         """
@@ -374,28 +390,28 @@ class Transient(MutableMapping):
             return float(default["value"])  # cast the redshift to a float
 
     def get_luminosity_distance(self, cosmology=None) -> u.Quantity | None:
-            """
-            Get the luminosity distance.
+        """
+        Get the luminosity distance.
 
-            Args:
-                cosmology (astropy.cosmology.Cosmology): cosmology used to convert the
-                    redshift to a distance. Defaults to astropy's Planck18.
+        Args:
+            cosmology (astropy.cosmology.Cosmology): cosmology used to convert the
+                redshift to a distance. Defaults to astropy's Planck18.
 
-            Returns:
-                astropy Quantity of the luminosity distance in Mpc, or None if there is
-                not a redshift.
-            """
-            if "distance" not in self:
-                return None
-            
-            z = self.get_redshift()
-            if z is None:
-                return None
+        Returns:
+            astropy Quantity of the luminosity distance in Mpc, or None if there is
+            not a redshift.
+        """
+        if "distance" not in self:
+            return None
 
-            if cosmology is None:
-                from astropy.cosmology import Planck18 as cosmology
+        z = self.get_redshift()
+        if z is None:
+            return None
 
-            return cosmology.luminosity_distance(z).to(u.Mpc)
+        if cosmology is None:
+            from astropy.cosmology import Planck18 as cosmology  # noqa
+
+        return cosmology.luminosity_distance(z).to(u.Mpc)
 
     def get_classification(self) -> tuple(str, float, list):
         """
@@ -508,7 +524,8 @@ class Transient(MutableMapping):
         min_filters: int = 3,
         date_range: tuple | None = None,
         phot_kwargs: dict | None = None,
-        **fit_kwargs,) -> pd.DataFrame:
+        **fit_kwargs,
+    ) -> pd.DataFrame:
         """
         Fit a single-temperature blackbody to the UV/optical/IR photometry of this
         transient, one fit per epoch.
@@ -994,6 +1011,11 @@ class Transient(MutableMapping):
             else:
                 area = None
 
+            # error propagation depends on whether the input and output are
+            # magnitudes (log units) or linear fluxes
+            in_is_log = isinstance(astropy_units, u.LogUnit)
+            out_is_log = isinstance(u.Unit(flux_unit), u.LogUnit)
+
             if obstype == "xray" or isvegamag:
                 # we unfortunately have to loop over the points here because
                 # syncphot does not work with a 2D array of min max wavelengths
@@ -1013,9 +1035,12 @@ class Transient(MutableMapping):
                             area=area,
                         ).value
 
-                    # approximate the uncertainty as dX = dY/Y * X
-                    f_err = np.multiply(
-                        f_val, np.divide(xray_point_err.value, xray_point.value)
+                    f_err = _propagate_flux_err(
+                        f_val,
+                        xray_point.value,
+                        xray_point_err.value,
+                        in_is_log,
+                        out_is_log,
                     )
 
                     # then we take the average of the minimum and maximum values
@@ -1029,16 +1054,9 @@ class Transient(MutableMapping):
                     warnings.filterwarnings("ignore")
                     flux = convert_flux(wave_eff, q, u.Unit(flux_unit)).value
 
-                # since the error propagation is different between logarithmic units
-                # and linear units, unfortunately
-                if isinstance(u.Unit(flux_unit), u.LogUnit):
-                    # approximate the uncertainty as dX = dY/Y * |ln(10)/2.5|
-                    prefactor = np.abs(np.log(10) / 2.5)  # this is basically 1
-                else:
-                    # approximate the uncertainty as dX = dY/Y * X
-                    prefactor = flux
-
-                flux_err = np.multiply(prefactor, np.divide(q_err.value, q.value))
+                flux_err = _propagate_flux_err(
+                    flux, q.value, q_err.value, in_is_log, out_is_log
+                )
 
             flux = np.array(flux) * u.Unit(flux_unit)
             flux_err = np.array(flux_err) * u.Unit(flux_unit)

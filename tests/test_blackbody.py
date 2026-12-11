@@ -423,15 +423,9 @@ def test_transient_fit_without_distance_raises():
         transient.fit_blackbody(**NO_DUST)
 
 
-@pytest.mark.xfail(
-    reason="clean_photometry underestimates flux errors for magnitude input",
-    strict=True,
-)
 def test_transient_flux_errors_from_mags():
     """
     A 0.05 mag error should become a ~4.6% flux error (F * ln10/2.5 * 0.05).
-    Expected to fail until the clean_photometry error propagation is fixed;
-    after the fix, remove the xfail marker.
     """
     transient = fake_transient([(60961, 2e15, 2.5e4)], mag_err=0.05)
     phot = transient.clean_photometry(

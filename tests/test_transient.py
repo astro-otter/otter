@@ -6054,3 +6054,66 @@ def generate_test_json():
     }
 
     return test_json
+
+
+def _one_point_transient(value, err, units):
+    return Transient(
+        {
+            "name": {"default_name": "2025err", "alias": []},
+            "filter_alias": [
+                {
+                    "filter_key": "g",
+                    "filter_name": "g",
+                    "wave_eff": 4770.0,
+                    "wave_units": "AA",
+                }
+            ],
+            "photometry": [
+                {
+                    "reference": "x",
+                    "raw": [value],
+                    "raw_err": [err],
+                    "raw_units": units,
+                    "filter_key": ["g"],
+                    "obs_type": "uvoir",
+                    "date": [60000.0],
+                    "date_format": "MJD",
+                    "upperlimit": [False],
+                }
+            ],
+        }
+    )
+
+
+MAG, MAG_ERR = 18.0, 0.05
+FLUX_UJY = 10 ** ((23.9 - MAG) / 2.5)  # same source in uJy
+FLUX_ERR_UJY = FLUX_UJY * np.log(10) / 2.5 * MAG_ERR
+
+
+@pytest.mark.parametrize(
+    "in_value,in_err,in_units,out_unit,expected_err",
+    [
+        (MAG, MAG_ERR, "mag(AB)", "mag(AB)", MAG_ERR),
+        (MAG, MAG_ERR, "mag(AB)", "uJy", FLUX_ERR_UJY),
+        (FLUX_UJY, FLUX_ERR_UJY, "uJy", "mag(AB)", MAG_ERR),
+        (FLUX_UJY, FLUX_ERR_UJY, "uJy", "uJy", FLUX_ERR_UJY),
+    ],
+    ids=["mag->mag", "mag->flux", "flux->mag", "flux->flux"],
+)
+def test_clean_photometry_error_propagation(
+    in_value, in_err, in_units, out_unit, expected_err
+):
+    t = _one_point_transient(in_value, in_err, in_units)
+    phot = t.clean_photometry(flux_unit=out_unit, correct_for_mw_dust=False)
+    assert phot.converted_flux_err.iloc[0] == pytest.approx(expected_err, rel=1e-3)
+
+
+def test_clean_photometry_error_propagation_vegamag():
+    """Vega mags go through a separate conversion loop"""
+    t = _one_point_transient(MAG, MAG_ERR, "mag(VEGA)")
+    phot = t.clean_photometry(flux_unit="uJy", correct_for_mw_dust=False)
+    frac = phot.converted_flux_err.iloc[0] / phot.converted_flux.iloc[0]
+    assert frac == pytest.approx(np.log(10) / 2.5 * MAG_ERR, rel=1e-3)
+
+    phot = t.clean_photometry(flux_unit="mag(AB)", correct_for_mw_dust=False)
+    assert phot.converted_flux_err.iloc[0] == pytest.approx(MAG_ERR, rel=1e-3)
