@@ -2,6 +2,19 @@
 
 <!-- version list -->
 
+## v1.8.1 (2026-12-11)
+
+### Bug Fixes
+
+- Propagate photometry errors using both input and output units
+  ([`44e7183`](https://github.com/astro-otter/otter/commit/44e7183d3eb046558010281e06bbe449002a3e2c))
+
+### Testing
+
+- Cover clean_photometry error propagation for mag/flux in and out
+  ([`44e7183`](https://github.com/astro-otter/otter/commit/44e7183d3eb046558010281e06bbe449002a3e2c))
+
+
 ## v1.8.0 (2026-12-11)
 
 ### Features
