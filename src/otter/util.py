@@ -700,6 +700,7 @@ RADIO_BAND_MAPPING = {
     # I widened some of the official ranges slightly so we don't leave gaps
     # although these gaps probably wouldn't have mattered because **atmosphere**
     "alma.1": (40, 50),  # Official: (35, 50)
+    "noema.3": (50, 84),
     "alma.3": (84, 116),  # skip alma.2 cause it's just a smaller range of alma.3
     "alma.4": (116, 163),  # official: (125, 163)
     "alma.5": (163, 211),
