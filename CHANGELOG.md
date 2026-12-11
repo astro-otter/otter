@@ -2,6 +2,15 @@
 
 <!-- version list -->
 
+## v1.8.0 (2026-12-11)
+
+### Features
+
+- Add 1D spectra support (schema, file reader, merge, plotting)
+  ([#75](https://github.com/astro-otter/otter/pull/75),
+  [`5ca94a8`](https://github.com/astro-otter/otter/commit/5ca94a8b9c9c907a8b41f35c217dc3994e4b6e9d))
+
+
 ## v1.7.0 (2026-12-11)
 
 ### Bug Fixes
