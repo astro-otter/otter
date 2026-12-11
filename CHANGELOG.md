@@ -2,6 +2,15 @@
 
 <!-- version list -->
 
+## v1.6.1 (2026-12-11)
+
+### Bug Fixes
+
+- Clean_photometry dropping X-ray counts when astropy.cosmology is imported
+  ([#77](https://github.com/astro-otter/otter/pull/77),
+  [`5d45024`](https://github.com/astro-otter/otter/commit/5d450242b87a9f2cccc87a03f32b87d85b649771))
+
+
 ## v1.6.0 (2026-12-09)
 
 ### Bug Fixes
