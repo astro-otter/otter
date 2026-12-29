@@ -2,6 +2,7 @@
 Unit tests for the otter.Otter class methods
 """
 
+import json
 import os
 from otter import Otter, Transient
 from otter.exceptions import FailedQueryError
@@ -232,6 +233,27 @@ def test_query():
 
     res = db.query(names=np.array(["2018hyz", "2019azh"]))
     assert len(res) == 2
+
+    # Matching multiple aliases of one transient must not duplicate it.
+    res = db.query(names=["2018HYZ", "2018hyz", "2019AzH"])
+    assert len(res) == 2
+
+
+@pytest.mark.parametrize("names", ["at2024MiX", ["AT2024MIX"], np.array(["at2024mix"])])
+def test_local_alias_search_ignores_case(tmp_path, names):
+    """Match complete aliases without changing the stored spelling."""
+    db = Otter.__new__(Otter)
+    db.DATADIR = str(tmp_path)
+    path = tmp_path / "example.json"
+    name = {"default_name": "Example", "alias": [{"value": "AT2024mix"}]}
+    path.write_text(json.dumps({"name": name}))
+    pd.DataFrame([{"alias": ["AT2024mix"], "json_path": str(path)}]).to_csv(
+        tmp_path / "summary.csv", index=False
+    )
+
+    result = db._query_datadir(names=names)
+    assert [row["name"] for row in result] == [name]
+    assert db._query_datadir(names=["AT2024"]) == []
 
 
 def test_from_csvs(fake_ads):

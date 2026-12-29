@@ -3,6 +3,7 @@ This is the primary class for user interaction with the catalog
 """
 
 from __future__ import annotations
+from ast import literal_eval
 from typing import Optional
 import os
 import json
@@ -430,7 +431,8 @@ class Otter(Database):
         same units.
 
         Args:
-            names (list[str]): A list of names to get the metadata for
+            names (str or list[str]): Match aliases without regard to case.
+                A single string also allows partial matches in the public catalog.
             coords (SkyCoord): An astropy SkyCoord object with coordinates to match to
             radius (float): The radius in arcseconds for a cone search, default is 0.05"
             minz (float): The minimum redshift to search for
@@ -587,16 +589,19 @@ class Otter(Database):
             query_filters += sfilt
 
         if names is not None:
+            bind_vars = dict(kwargs.get("bindVars") or {})
+            kwargs["bindVars"] = bind_vars
             if isinstance(names, str):
-                query_filters += f"""
-            FILTER UPPER(transient.name) LIKE UPPER('%{names}%')\n
+                bind_vars["namePattern"] = f"%{names}%"
+                query_filters += """
+            FILTER UPPER(transient.name) LIKE UPPER(@namePattern)
                 """
             elif isinstance(names, list):
-                namefilt = f"""
-            FOR name IN {names}
-                FILTER name IN transient.name.alias[*].value\n
+                # Test membership once per transient, even if several aliases match.
+                bind_vars["aliases"] = [name.upper() for name in names]
+                query_filters += """
+            FILTER @aliases ANY IN transient.name.alias[* RETURN UPPER(CURRENT.value)]
                 """
-                query_filters += namefilt
             else:
                 raise Exception("Names must be either a string or list")
 
@@ -765,18 +770,13 @@ class Otter(Database):
 
         # check names
         if names is not None:
-            if isinstance(names, str):
-                n = {names}
-            else:
-                n = set(names)
-
-            checknames = []
-            for alias_row in summary.alias:
-                rs = set(eval(alias_row))
-                intersection = list(n & rs)
-                checknames.append(len(intersection) > 0)
-
-            summary = summary[checknames]
+            requested = [names] if isinstance(names, str) else names
+            wanted = {name.upper() for name in requested}
+            checknames = [
+                any(alias.upper() in wanted for alias in literal_eval(row))
+                for row in summary.alias
+            ]
+            summary = summary.loc[checknames]
 
         # check references
         if refs is not None:
